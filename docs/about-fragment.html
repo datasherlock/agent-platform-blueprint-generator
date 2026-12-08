@@ -1,0 +1,121 @@
+<!--
+  About dialog text (SPEC 3.4). Owner: words (piece 3). For shell (piece 4): paste this inside
+  <dialog id="about"> under its header, as the reference app does with <div class="about-body">.
+  Everything here is static text except #about-terms, which a script fills with glossary chips
+  (one .term-link button per entry of TERMS in js/glossary.js; a click calls actions.openTerm(id)).
+  The six method names are DERIVATION_NAMES in js/summary.js. The six rules under "Not in the
+  documentation" are the notes of CONVENTIONS in js/conventions.js, word for word.
+-->
+<div class="about-body">
+  <p>
+    Describe one AI agent in the sentence at the top. The page plans the control services around it on Gemini
+    Enterprise Agent Platform, called "the platform" from here on. Every reason carries its source.
+  </p>
+
+  <h3>The method</h3>
+  <p>The Plan tab shows these six steps with your own values. Click the answer at the top to open it.</p>
+  <ol class="steps">
+    <li>
+      <strong>Where it runs.</strong> The host, the region and the framework decide which control services can be
+      used, and at which launch stage.
+    </li>
+    <li>
+      <strong>What it reaches.</strong> Tool servers, other agents, outside APIs and an outside AI model decide the
+      exit door. Access rules and the approved list follow the exit door.
+    </li>
+    <li>
+      <strong>What it sees.</strong> Sensitive data or outside content calls for content screening, where a door can
+      read the traffic. Screening messages from callers brings in the front door.
+    </li>
+    <li>
+      <strong>What it can do.</strong> An agent that can change things is offered action rules. The choice stays
+      yours.
+    </li>
+    <li>
+      <strong>How it signs in elsewhere.</strong> An outside service that wants a key or a person's sign-in calls
+      for the credentials vault.
+    </li>
+    <li>
+      <strong>What those depend on.</strong> Doors, action rules and the vault cannot work without the agent's own
+      identity. Activity records are in the plan wherever they are available.
+    </li>
+  </ol>
+  <p>
+    Each reason says what it rests on: the documentation requires it, this tool recommends it from the
+    documentation, it is this tool's own rule, or it is your choice.
+  </p>
+
+  <h3>This tool's own rules</h3>
+  <p><strong>Not in the documentation.</strong> These six statements are this tool's, not Google's. Each is marked the same way wherever it decides something.</p>
+  <ul class="conventions">
+    <li data-convention="c-trying">
+      The documentation does not say when Agent Identity can be skipped. This tool treats it as optional while you
+      are only trying things out.
+    </li>
+    <li data-convention="c-egress-when">
+      The documentation describes what an egress gateway does, not when you need one. This tool includes it when a
+      production agent, or one that sees sensitive data, calls anything beyond its model.
+    </li>
+    <li data-convention="c-screen-when">
+      The documentation says what Model Armor screens for, not when to use it. This tool includes it for personal,
+      confidential or regulated data and for outside content, when a door can read some of the traffic.
+    </li>
+    <li data-convention="c-rules-when">
+      The documentation does not say which agents need semantic governance. This tool suggests it when the agent can
+      change things, and leaves the choice to you.
+    </li>
+    <li data-convention="c-ge-ingress">
+      No page read says whether a call from Gemini Enterprise to an agent on Agent Runtime passes that agent's
+      ingress gateway.
+    </li>
+    <li data-convention="c-hipaa-silent">
+      No page read makes a HIPAA statement for Agent Gateway, Agent Identity, Agent Registry, Model Armor on a
+      gateway or semantic governance.
+    </li>
+  </ul>
+
+  <h3>Left out on purpose</h3>
+  <ul class="left-out">
+    <li><strong>Cost and latency.</strong> No rule here uses them, so the page shows no figure for either.</li>
+    <li>
+      <strong>Token budgets.</strong> Google lists token management policies as coming soon, so there is nothing to
+      set up yet.
+    </li>
+    <li>
+      <strong>Sessions and Memory Bank.</strong> They hold what the agent remembers. That is the agent's working
+      state, not a control on it.
+    </li>
+    <li><strong>Several agents in one plan.</strong> A plan covers one agent. Plan each agent on its own.</li>
+  </ul>
+
+  <h3>What it cannot know</h3>
+  <ul class="cannot-know">
+    <li>Whether your destinations stream their answers. Screening and action rules do not read every stream.</li>
+    <li>How your organisation's policies are set.</li>
+    <li>Whether your project is on the allowlist for a Preview feature.</li>
+  </ul>
+  <p>Treat the plan as a sound first draft. Start doors in watch-only mode and read the logs.</p>
+
+  <h3>Keyboard</h3>
+  <dl class="shortcuts">
+    <div>
+      <dt><kbd>Ctrl</kbd> or <kbd>Cmd</kbd> + <kbd>Z</kbd></dt>
+      <dd>Undo the last change.</dd>
+    </div>
+    <div>
+      <dt><kbd>Ctrl</kbd> or <kbd>Cmd</kbd> + <kbd>Shift</kbd> + <kbd>Z</kbd></dt>
+      <dd>Redo it.</dd>
+    </div>
+    <div>
+      <dt><kbd>Esc</kbd></dt>
+      <dd>Close a dialog or a popover, or clear the selection in the picture.</dd>
+    </div>
+    <div>
+      <dt><kbd>&larr;</kbd> and <kbd>&rarr;</kbd></dt>
+      <dd>Step back and forward while you follow a request.</dd>
+    </div>
+  </dl>
+
+  <h3>Terms, in plain words</h3>
+  <div id="about-terms" class="about-terms"></div>
+</div>

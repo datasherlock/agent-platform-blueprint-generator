@@ -1,0 +1,215 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Agent Control Plane Planner</title>
+    <meta
+      name="description"
+      content="Describe one AI agent and see which control services it calls for on Google Cloud: a live picture of one request, a reason and a documentation source for every choice, and the commands to set it up."
+    />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" content="#f4f6f9" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#0c0e12" media="(prefers-color-scheme: dark)" />
+    <link rel="icon" href="assets/favicon.svg" type="image/svg+xml" />
+    <script>
+      // Set the theme before first paint so the page never flashes the wrong colours.
+      (function () {
+        var theme = null;
+        try {
+          theme = localStorage.getItem('acp-planner.theme');
+        } catch (e) {}
+        if (theme !== 'light' && theme !== 'dark') {
+          theme = window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+        }
+        document.documentElement.dataset.theme = theme;
+      })();
+    </script>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      rel="stylesheet"
+      href="https://fonts.googleapis.com/css2?family=Google+Sans+Code:wght@400;500&family=Google+Sans+Flex:wght@400;500&display=swap"
+    />
+    <link rel="stylesheet" href="styles.css" />
+    <link rel="stylesheet" href="panels.css" />
+    <script type="module" src="js/app.js"></script>
+  </head>
+  <body>
+    <a class="skip-link" href="#lead-ask">Skip to the description of your agent</a>
+
+    <header class="bar" id="bar">
+      <a class="brand" href="./">
+        <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true">
+          <rect x="2" y="11" width="7" height="10" rx="2.5" opacity="0.5" />
+          <rect x="11.5" y="5" width="9" height="22" rx="3" />
+          <rect x="23" y="11" width="7" height="10" rx="2.5" opacity="0.72" />
+        </svg>
+        <span class="brand-name">Agent Control Plane Planner</span>
+      </a>
+      <p class="bar-subtitle">
+        What does your AI agent need to run safely on Google Cloud? Describe it; the plan updates as you change it.
+      </p>
+    </header>
+
+    <div id="lead-root"></div>
+
+    <main class="work">
+      <h1 class="visually-hidden">Plan the control services for your AI agent on Gemini Enterprise Agent Platform</h1>
+      <div id="failure" class="failure" role="alert" hidden>
+        <p>Something went wrong while working this out.</p>
+        <button type="button" class="btn-tonal" id="failure-reset">Reset to the starting values</button>
+      </div>
+      <div id="scrim" class="scrim" aria-hidden="true"></div>
+      <aside id="form-root" class="panel" aria-label="All inputs" tabindex="-1"></aside>
+      <section id="stage-root" class="panel" aria-label="The picture: one request through each control service"></section>
+      <section id="inspector-root" class="panel" aria-label="Details"></section>
+    </main>
+
+    <nav class="panes" aria-label="Sections">
+      <button type="button" data-pane-button="picture">Picture</button>
+      <button type="button" data-pane-button="details">Details</button>
+      <button type="button" data-pane-button="inputs">All inputs</button>
+    </nav>
+
+    <footer class="foot" aria-label="Credits and notes">
+      <span class="foot-credit">
+        Built by <a href="https://www.jeromerajan.com" target="_blank" rel="noopener">Jerome Rajan</a>
+      </span>
+      <span class="foot-note">Checked against Google Cloud documentation on <span data-checked-on>2026-12-08</span></span>
+      <span class="foot-note">Not affiliated with Google</span>
+    </footer>
+
+    <dialog id="about" class="dialog about-dialog" aria-labelledby="about-title">
+      <header class="dialog-head">
+        <h2 id="about-title">How it works</h2>
+        <button type="button" class="icon-button" data-close aria-label="Close">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z" />
+          </svg>
+        </button>
+      </header>
+      <div class="about-body">
+        <p>
+          Describe one AI agent in the sentence at the top. The page plans the control services around it on Gemini
+          Enterprise Agent Platform, called "the platform" from here on. Every reason carries its source.
+        </p>
+
+        <h3>The method</h3>
+        <p>The Plan tab shows these six steps with your own values. Click the answer at the top to open it.</p>
+        <ol class="steps">
+          <li>
+            <strong>Where it runs.</strong> The host, the region and the framework decide which control services can be
+            used, and at which launch stage.
+          </li>
+          <li>
+            <strong>What it reaches.</strong> Tool servers, other agents, outside APIs and an outside AI model decide the
+            exit door. Access rules and the approved list follow the exit door.
+          </li>
+          <li>
+            <strong>What it sees.</strong> Sensitive data or outside content calls for content screening, where a door can
+            read the traffic. Screening messages from callers brings in the front door.
+          </li>
+          <li>
+            <strong>What it can do.</strong> An agent that can change things is offered action rules. The choice stays
+            yours.
+          </li>
+          <li>
+            <strong>How it signs in elsewhere.</strong> An outside service that wants a key or a person's sign-in calls
+            for the credentials vault.
+          </li>
+          <li>
+            <strong>What those depend on.</strong> Doors, action rules and the vault cannot work without the agent's own
+            identity. Activity records are in the plan wherever they are available.
+          </li>
+        </ol>
+        <p>
+          Each reason says what it rests on: the documentation requires it, this tool recommends it from the
+          documentation, it is this tool's own rule, or it is your choice.
+        </p>
+
+        <h3>This tool's own rules</h3>
+        <p><strong>Not in the documentation.</strong> These six statements are this tool's, not Google's. Each is marked the same way wherever it decides something.</p>
+        <ul class="conventions">
+          <li data-convention="c-trying">
+            The documentation does not say when Agent Identity can be skipped. This tool treats it as optional while you
+            are only trying things out.
+          </li>
+          <li data-convention="c-egress-when">
+            The documentation describes what an egress gateway does, not when you need one. This tool includes it when a
+            production agent, or one that sees sensitive data, calls anything beyond its model.
+          </li>
+          <li data-convention="c-screen-when">
+            The documentation says what Model Armor screens for, not when to use it. This tool includes it for personal,
+            confidential or regulated data and for outside content, when a door can read some of the traffic.
+          </li>
+          <li data-convention="c-rules-when">
+            The documentation does not say which agents need semantic governance. This tool suggests it when the agent can
+            change things, and leaves the choice to you.
+          </li>
+          <li data-convention="c-ge-ingress">
+            No page read says whether a call from Gemini Enterprise to an agent on Agent Runtime passes that agent's
+            ingress gateway.
+          </li>
+          <li data-convention="c-hipaa-silent">
+            No page read makes a HIPAA statement for Agent Gateway, Agent Identity, Agent Registry, Model Armor on a
+            gateway or semantic governance.
+          </li>
+        </ul>
+
+        <h3>Left out on purpose</h3>
+        <ul class="left-out">
+          <li><strong>Cost and latency.</strong> No rule here uses them, so the page shows no figure for either.</li>
+          <li>
+            <strong>Token budgets.</strong> Google lists token management policies as coming soon, so there is nothing to
+            set up yet.
+          </li>
+          <li>
+            <strong>Sessions and Memory Bank.</strong> They hold what the agent remembers. That is the agent's working
+            state, not a control on it.
+          </li>
+          <li><strong>Several agents in one plan.</strong> A plan covers one agent. Plan each agent on its own.</li>
+        </ul>
+
+        <h3>What it cannot know</h3>
+        <ul class="cannot-know">
+          <li>Whether your destinations stream their answers. Screening and action rules do not read every stream.</li>
+          <li>How your organisation's policies are set.</li>
+          <li>Whether your project is on the allowlist for a Preview feature.</li>
+        </ul>
+        <p>Treat the plan as a sound first draft. Start doors in watch-only mode and read the logs.</p>
+
+        <h3>Keyboard</h3>
+        <dl class="shortcuts">
+          <div>
+            <dt><kbd>Ctrl</kbd> or <kbd>Cmd</kbd> + <kbd>Z</kbd></dt>
+            <dd>Undo the last change.</dd>
+          </div>
+          <div>
+            <dt><kbd>Ctrl</kbd> or <kbd>Cmd</kbd> + <kbd>Shift</kbd> + <kbd>Z</kbd></dt>
+            <dd>Redo it.</dd>
+          </div>
+          <div>
+            <dt><kbd>Esc</kbd></dt>
+            <dd>Close a dialog or a popover, or clear the selection in the picture.</dd>
+          </div>
+          <div>
+            <dt><kbd>&larr;</kbd> and <kbd>&rarr;</kbd></dt>
+            <dd>Step back and forward while you follow a request.</dd>
+          </div>
+        </dl>
+
+        <h3>Terms, in plain words</h3>
+        <div id="about-terms" class="about-terms term-chips"></div>
+      </div>
+    </dialog>
+
+    <dialog id="commands-dialog" class="dialog" aria-label="Get the commands"></dialog>
+    <dialog id="import-dialog" class="dialog" aria-label="Check a config"></dialog>
+    <dialog id="term-dialog" class="dialog" aria-label="Term"></dialog>
+
+    <div id="toast" class="toast" popover="manual" role="status" aria-live="polite"></div>
+    <div id="live" class="visually-hidden" aria-live="polite"></div>
+    <noscript><p class="noscript">This planner needs JavaScript to run.</p></noscript>
+  </body>
+</html>

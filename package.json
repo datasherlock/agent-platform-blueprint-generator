@@ -1,0 +1,17 @@
+{
+  "name": "agent-control-plane-planner",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Describe one AI agent; see which control services it calls for on Google Cloud, with every reason traced to the documentation.",
+  "author": "Jerome Rajan <https://www.jeromerajan.com>",
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "start": "python3 -m http.server 8080",
+    "test": "node --test",
+    "typecheck": "npx --yes -p typescript@5 tsc -p tsconfig.json",
+    "verify-sources": "node tools/verify-sources.mjs",
+    "build-facts": "node tools/build-facts.mjs",
+    "check-copy": "node tools/check-copy.mjs"
+  }
+}
