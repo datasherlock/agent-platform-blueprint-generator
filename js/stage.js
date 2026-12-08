@@ -1814,9 +1814,13 @@ export function createStage(actions) {
     // Row A state wires
     const sFirst = regRowARight.find((c) => c === 'sessions' || c === 'spanner-dr');
     if (sFirst && pos[sFirst] && pos.compute) {
-      wires.push(connector(`M ${pos.compute.x + pos.compute.w} ${rowAY + 41} L ${pos[sFirst].x - 2} ${rowAY + 41}`, 'control', ['compute', sFirst]));
+      wires.push(connector(`M ${pos.compute.x + pos.compute.w} ${rowAY + 41} L ${pos[sFirst].x - 2} ${rowAY + 41}`, 'control', ['compute', sFirst], { bidirectional: true }));
       if (v.hasMemoryBank && pos['memory-bank']) {
-        wires.push(connector(`M ${pos[sFirst].x + pos[sFirst].w} ${rowAY + 41} L ${pos['memory-bank'].x - 2} ${rowAY + 41}`, 'control', [sFirst, 'memory-bank']));
+        wires.push(
+          connector(`M ${pos[sFirst].x + pos[sFirst].w} ${rowAY + 41} L ${pos['memory-bank'].x - 2} ${rowAY + 41}`, 'control', [sFirst, 'memory-bank'], {
+            bidirectional: true,
+          }),
+        );
       }
       if (v.hasSpannerDr && pos['spanner-dr'] && sFirst !== 'spanner-dr') {
         const leftNode = /** @type {ComponentId} */ (pos['memory-bank'] ? 'memory-bank' : sFirst);
@@ -2501,7 +2505,43 @@ export function createStage(actions) {
         const rag = pPos['rag-grounding'];
         wires.push(
           connector(`M ${pX[0] + 188} ${rowBY + cardH} L ${pX[0] + 188} ${midBC - 3} L ${rag.x + 40} ${midBC - 3} L ${rag.x + 40} ${rowCY - 2}`, 'flow', ['compute', 'rag-grounding'], {
-            pill: { x: rag.x - 42, y: midBC - 3, text: 'Ground' },
+            pill: { x: rag.x + 40, y: midBC - 3, text: 'Ground' },
+          }),
+        );
+      }
+    }
+
+    // Multi-region Sessions & Memory Bank wiring (Compute <-> Sessions <-> Memory Bank)
+    if (v.hasSessions && pPos.sessions) {
+      const ses = pPos.sessions;
+      const sesLaneY = rowBY - 12;
+      wires.push(
+        connector(`M ${pX[0] + 184} ${rowBY} L ${pX[0] + 184} ${sesLaneY} L ${ses.x + 104} ${sesLaneY} L ${ses.x + 104} ${rowBY - 2}`, 'control', ['compute', 'sessions'], {
+          pill: { x: ses.x + 104, y: sesLaneY, text: 'Sessions' },
+          bidirectional: true,
+        }),
+      );
+    }
+    if (v.hasMemoryBank && pPos['memory-bank'] && rowDY > 0) {
+      const mb = pPos['memory-bank'];
+      if (v.hasSessions && pPos.sessions) {
+        const mbCorridorX = pX[2] + pW + 10;
+        wires.push(
+          connector(
+            `M ${pX[2] + pW} ${rowBY + 52} L ${mbCorridorX} ${rowBY + 52} L ${mbCorridorX} ${rowDY + 40} L ${mb.x + pW + 2} ${rowDY + 40}`,
+            'control',
+            ['sessions', 'memory-bank'],
+            {
+              pill: { x: mbCorridorX - 38, y: rowDY - 10, text: 'Ingest / Recall' },
+              bidirectional: true,
+            },
+          ),
+        );
+      } else {
+        wires.push(
+          connector(`M ${pX[0] + 172} ${rowBY + cardH} L ${pX[0] + 172} ${rowDY - 10} L ${mb.x + 104} ${rowDY - 10} L ${mb.x + 104} ${rowDY - 2}`, 'control', ['compute', 'memory-bank'], {
+            pill: { x: mb.x + 104, y: rowDY - 10, text: 'Memory' },
+            bidirectional: true,
           }),
         );
       }
