@@ -1,56 +1,59 @@
 <!--
-  About dialog text (SPEC 3.4). Owner: words (piece 3). For shell (piece 4): paste this inside
-  <dialog id="about"> under its header, as the reference app does with <div class="about-body">.
+  About dialog text (SPEC-v2 + #133). Owner: words (piece 3). For shell (piece 4): paste this inside
+  <dialog id="about"> under its header with <div class="about-body">.
   Everything here is static text except #about-terms, which a script fills with glossary chips
   (one .term-link button per entry of TERMS in js/glossary.js; a click calls actions.openTerm(id)).
-  The six method names are DERIVATION_NAMES in js/summary.js. The six rules under "Not in the
-  documentation" are the notes of CONVENTIONS in js/conventions.js, word for word.
+  The seventeen rules under "Not in the documentation" match CONVENTIONS in js/conventions.js word for word.
 -->
 <div class="about-body">
   <p>
-    Describe one AI agent in the sentence at the top. The page plans the control services around it on Gemini
-    Enterprise Agent Platform, called "the platform" from here on. Every reason carries its source.
+    Describe one AI agent in the sentence at the top. This studio prescribes a reference architecture across eight
+    pillars on Gemini Enterprise Agent Platform, called "the platform" from here on, alongside ranked Google Cloud
+    alternatives. Every claim carries its source.
   </p>
 
   <h3>The method</h3>
-  <p>The Plan tab shows these six steps with your own values. Click the answer at the top to open it.</p>
+  <p>The Plan tab shows these six steps with your own values. Click any pillar in the diagram to inspect alternatives.</p>
   <ol class="steps">
     <li>
-      <strong>Where it runs.</strong> The host, the region and the framework decide which control services can be
-      used, and at which launch stage.
+      <strong>Where it runs.</strong> The host, region, and framework decide which platform controls work natively and
+      when alternatives like Cloud Run, GKE, or Apigee lead.
     </li>
     <li>
-      <strong>What it reaches.</strong> Tool servers, other agents, outside APIs and an outside AI model decide the
-      exit door. Access rules and the approved list follow the exit door.
+      <strong>How critical it is.</strong> Your criticality tier and regional mode set blueprint recovery targets and
+      surface published Service Level Agreements (SLAs) and failover gaps.
     </li>
     <li>
-      <strong>What it sees.</strong> Sensitive data or outside content calls for content screening, where a door can
-      read the traffic. Screening messages from callers brings in the front door.
+      <strong>How it proves who it is.</strong> Matches per-agent identity, Workload Identity Federation, service
+      accounts, Auth Manager, or Secret Manager to your host and framework.
     </li>
     <li>
-      <strong>What it can do.</strong> An agent that can change things is offered action rules. The choice stays
-      yours.
+      <strong>What it reaches.</strong> Chooses managed Agent Gateway, Secure Web Proxy, or Apigee, plus tool
+      integration and registry discovery, or defers them for Tier 3 prototypes with no tools.
     </li>
     <li>
-      <strong>How it signs in elsewhere.</strong> An outside service that wants a key or a person's sign-in calls
-      for the credentials vault.
+      <strong>What it sees and can do.</strong> Prescribes Model Armor on a gateway, direct Model Armor calls, or
+      opt-in Semantic Governance based on data sensitivity and traffic coverage.
     </li>
     <li>
-      <strong>What those depend on.</strong> Doors, action rules and the vault cannot work without the agent's own
-      identity. Activity records are in the plan wherever they are available.
+      <strong>How it observes and evaluates.</strong> Pairs built-in tracing or OpenTelemetry Protocol (OTLP) telemetry
+      with evaluation tools suited to your framework.
     </li>
   </ol>
   <p>
-    Each reason says what it rests on: the documentation requires it, this tool recommends it from the
-    documentation, it is this tool's own rule, or it is your choice.
+    Each pillar ranks up to three options (#1 Best Fit, #2 Runner-up, #3 Fallback). Each card states what the option
+    provides, when to use it, and when not to use it.
   </p>
 
   <h3>This tool's own rules</h3>
-  <p><strong>Not in the documentation.</strong> These six statements are this tool's, not Google's. Each is marked the same way wherever it decides something.</p>
+  <p>
+    <strong>Not in the documentation.</strong> These seventeen statements are this tool's rules or documented silences,
+    not Google Cloud SLAs. Each is marked the same way wherever it applies.
+  </p>
   <ul class="conventions">
     <li data-convention="c-trying">
-      The documentation does not say when Agent Identity can be skipped. This tool treats it as optional while you
-      are only trying things out.
+      The documentation does not say when Agent Identity can be skipped. This tool treats it as optional while you are
+      only trying things out.
     </li>
     <li data-convention="c-egress-when">
       The documentation describes what an egress gateway does, not when you need one. This tool includes it when a
@@ -58,7 +61,7 @@
     </li>
     <li data-convention="c-screen-when">
       The documentation says what Model Armor screens for, not when to use it. This tool includes it for personal,
-      confidential or regulated data and for outside content, when a door can read some of the traffic.
+      confidential or regulated data and for outside content, when a gateway can read some of the traffic.
     </li>
     <li data-convention="c-rules-when">
       The documentation does not say which agents need semantic governance. This tool suggests it when the agent can
@@ -72,29 +75,77 @@
       No page read makes a HIPAA statement for Agent Gateway, Agent Identity, Agent Registry, Model Armor on a
       gateway or semantic governance.
     </li>
+    <li data-convention="c-blueprint-rpo-rto">
+      Google Cloud does not publish RPO or RTO targets for Agent Runtime, Agent Gateway, Sessions, or Memory Bank.
+      The RPO and RTO values shown are architecture blueprint targets for your criticality tier, not a Google Cloud SLA.
+    </li>
+    <li data-convention="c-rt-no-dr-docs">
+      No page read documents active-active multi-region failover, automated cross-region restore, or export/backup APIs
+      for Agent Runtime, Sessions, Memory Bank, or Agent Gateway.
+    </li>
+    <li data-convention="c-defer-tier3">
+      The documentation does not define prototype deferral thresholds. For Tier 3 prototypes with public data and no
+      external actions, this studio defers enterprise gateway and guardrail infrastructure until production or sensitive
+      data.
+    </li>
+    <li data-convention="c-defer-no-tools">
+      The documentation does not define when tool integration can be deferred. When an agent calls zero external tool
+      servers, agents, or outside APIs, this studio defers tool integration infrastructure until external tools are
+      added.
+    </li>
+    <li data-convention="c-landing-zone">
+      Google Cloud documentation does not mandate one landing zone topology. This blueprint recommends isolating Dev,
+      Staging, and Production agent runtimes in separate projects per trust tier. Place shared egress and security
+      inspection in a central governance hub.
+    </li>
+    <li data-convention="c-compliance-controls">
+      Compliance certifications such as SOC 2, ISO 27001, or EU AI Act readiness depend on customer compensating
+      controls. Add immutable log export, PII redaction, and periodic access reviews.
+    </li>
+    <li data-convention="c-finops-controls">
+      Native token budgets in Agent Gateway are listed as coming soon. Until available, this blueprint recommends
+      combining Apigee LLM token quotas, application turn limits, model quotas, and Cloud Billing budgets.
+    </li>
+    <li data-convention="c-sdlc-gates">
+      Google Cloud does not prescribe one CI/CD promotion pipeline. This blueprint recommends automated evaluation
+      regression gates before promoting agent revisions across environments.
+    </li>
+    <li data-convention="c-hitl-write">
+      Semantic governance policies are evaluated by a language model and can be wrong. For irreversible write actions
+      such as payments, deletions, or external sends, enforce deterministic Human-in-the-Loop (HITL) approval in tool
+      or application code.
+    </li>
+    <li data-convention="c-day2-ops">
+      This blueprint recommends alerting on 403/498 egress blocks, Model Armor block spikes, and Runtime quota
+      saturation. Use policy deny rules instead of destructive Runtime deletion during incidents.
+    </li>
+    <li data-convention="c-portability">
+      Open standards (MCP, A2A, OpenTelemetry Protocol, OCI containers, Workload Identity Federation) keep workloads
+      portable across clouds. Agent Runtime, Auth Manager, and Semantic Governance remain Google Cloud specific.
+    </li>
   </ul>
 
   <h3>Left out on purpose</h3>
   <ul class="left-out">
-    <li><strong>Cost and latency.</strong> No rule here uses them, so the page shows no figure for either.</li>
+    <li><strong>Cost and latency.</strong> No rule here estimates billing or latency, so no figure is shown.</li>
     <li>
-      <strong>Token budgets.</strong> Google lists token management policies as coming soon, so there is nothing to
-      set up yet.
+      <strong>Token budgets.</strong> Google lists token management policies as coming soon, so Apigee token quotas are
+      ranked as an available alternative.
     </li>
     <li>
-      <strong>Sessions and Memory Bank.</strong> They hold what the agent remembers. That is the agent's working
-      state, not a control on it.
+      <strong>Sessions and Memory Bank.</strong> Surfaced in governance checks and the brief where 365-day TTL, IAM, or
+      CMEK rules affect Agent Runtime.
     </li>
-    <li><strong>Several agents in one plan.</strong> A plan covers one agent. Plan each agent on its own.</li>
+    <li><strong>Several agents in one plan.</strong> Each plan models one primary agent and its downstream calls.</li>
   </ul>
 
   <h3>What it cannot know</h3>
   <ul class="cannot-know">
-    <li>Whether your destinations stream their answers. Screening and action rules do not read every stream.</li>
+    <li>Whether your destinations stream their answers. Model Armor and action rules do not read every stream.</li>
     <li>How your organisation's policies are set.</li>
-    <li>Whether your project is on the allowlist for a Preview feature.</li>
+    <li>Whether your project is on the allowlist for a Preview or Limited Preview feature.</li>
   </ul>
-  <p>Treat the plan as a sound first draft. Start doors in watch-only mode and read the logs.</p>
+  <p>Treat the blueprint as a sound architecture draft. Start gateways in watch-only mode and read the logs.</p>
 
   <h3>Keyboard</h3>
   <dl class="shortcuts">
@@ -108,7 +159,7 @@
     </div>
     <div>
       <dt><kbd>Esc</kbd></dt>
-      <dd>Close a dialog or a popover, or clear the selection in the picture.</dd>
+      <dd>Close a dialog or a popover, or clear the selection in the diagram.</dd>
     </div>
     <div>
       <dt><kbd>&larr;</kbd> and <kbd>&rarr;</kbd></dt>

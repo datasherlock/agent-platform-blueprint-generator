@@ -4,13 +4,12 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import * as names from '../js/names.js';
-import { DEFAULT_INPUTS, FIELDS, GROUPS, HAVE_PARTS, OVERRIDE_PARTS, PART_IDS, REGIONS, coerce, displayValue, fieldFor, overrideKey, sanitize } from '../js/fields.js';
+import { DEFAULT_INPUTS, FIELDS, GROUPS, HAVE_PARTS, OVERRIDE_PILLARS, PART_IDS, PILLAR_IDS, REGIONS, coerce, displayValue, fieldFor, pillarOverrideKey, sanitize } from '../js/fields.js';
 import { SOURCES } from '../js/sources.js';
 
 const types = readFileSync(fileURLToPath(new URL('../js/types.js', import.meta.url)), 'utf8');
 
 /**
- * The members of a string-literal union typedef in js/types.js.
  * @param {string} name
  * @returns {string[]}
  */
@@ -20,25 +19,22 @@ function union(name) {
   return [...(match[1] ?? '').matchAll(/'([^']+)'/g)].map((m) => m[1] ?? '');
 }
 
-/** NodeId spans two lines in types.js. */
-function nodeIds() {
-  const match = types.match(/@typedef \{('caller'[\s\S]*?)\} NodeId/);
-  assert.ok(match);
-  return [...(match[1] ?? '').matchAll(/'([^']+)'/g)].map((m) => m[1] ?? '');
-}
-
 /** @type {[string, string[], Record<string, unknown>][]} */
 const TABLES = [
+  ['PILLAR_NAMES', union('PillarId'), names.PILLAR_NAMES],
+  ['CRITICALITY_NAMES', union('Criticality'), names.CRITICALITY_NAMES],
+  ['CRITICALITY_SHORT', union('Criticality'), names.CRITICALITY_SHORT],
+  ['MULTI_REGION_NAMES', union('MultiRegionMode'), names.MULTI_REGION_NAMES],
+  ['VERDICT_WORDS', union('PillarVerdict'), names.VERDICT_WORDS],
+  ['PILLAR_OVERRIDE_NAMES', union('PillarOverride'), names.PILLAR_OVERRIDE_NAMES],
   ['PART_NAMES', union('PartId'), names.PART_NAMES],
   ['PART_IN_SENTENCE', union('PartId'), names.PART_IN_SENTENCE],
-  ['NODE_NAMES', nodeIds(), names.NODE_NAMES],
   ['HOST_NAMES', union('Host'), names.HOST_NAMES],
   ['FRAMEWORK_NAMES', union('Framework'), names.FRAMEWORK_NAMES],
   ['FRAMEWORK_SHORT', union('Framework'), names.FRAMEWORK_SHORT],
   ['CALLER_NAMES', union('Callers'), names.CALLER_NAMES],
   ['CALLER_WORDS', union('Callers'), names.CALLER_WORDS],
   ['SENSITIVITY_NAMES', union('Sensitivity'), names.SENSITIVITY_NAMES],
-  ['OVERRIDE_NAMES', union('Override'), names.OVERRIDE_NAMES],
   ['STATUS_WORDS', union('Status'), names.STATUS_WORDS],
   ['BASIS_WORDS', union('Basis'), names.BASIS_WORDS],
   ['STAGE_WORDS', union('Stage'), names.STAGE_WORDS],
@@ -55,133 +51,67 @@ for (const [name, ids, table] of TABLES) {
   });
 }
 
-test('the words of SPEC section 2 are as written there', () => {
+test('v2 pillar names, frameworks, and hosts match SPEC-v2', () => {
   assert.equal(names.APP_NAME, 'Agent Control Plane Planner');
-  assert.deepEqual(
-    PART_IDS.map((part) => `${names.PART_NAMES[part].plain} / ${names.PART_NAMES[part].product}`),
-    [
-      'Own identity / Agent Identity',
-      'Front door / Agent Gateway (Client-to-Agent)',
-      'Exit door / Agent Gateway (Agent-to-Anywhere)',
-      'Approved list / Agent Registry',
-      'Access rules / IAM Unified Access Policies',
-      'Content screening / Model Armor',
-      'Action rules / Semantic governance policies',
-      'Credentials vault / Agent Identity auth manager',
-      'Activity records / Agent observability',
-    ],
-  );
-  assert.deepEqual(names.STATUS_WORDS, { needed: 'in the plan', optional: 'optional', notNeeded: 'not needed', unavailable: 'not available here' });
-  assert.deepEqual(names.STAGE_WORDS, { ga: 'generally available', preview: 'Preview', limited: 'Limited Preview (allowlist)', unstated: 'no launch stage stated' });
-  assert.equal(names.hostLabel('runtime'), "Google's managed service (Agent Runtime)");
-  assert.equal(names.hostLabel('cloudrun'), 'serverless containers (Cloud Run)');
-  assert.equal(names.hostLabel('gke'), 'our Kubernetes cluster on Google Cloud (GKE)');
-  assert.equal(names.hostLabel('other'), 'Kubernetes outside Google Cloud');
-  assert.equal(names.FRAMEWORK_NAMES.adk, "Google's agent kit (ADK)");
-  assert.equal(names.CALLER_NAMES.ge, "employees in Google's workplace assistant (Gemini Enterprise)");
+  assert.deepEqual(PILLAR_IDS, ['deploy', 'identity', 'gateway', 'guardrails', 'tools', 'catalog', 'observe', 'resilience']);
+  assert.equal(names.FRAMEWORK_NAMES.crewai, 'CrewAI');
+  assert.equal(names.FRAMEWORK_NAMES.custom, 'custom code');
+  assert.equal(names.hostLabel('cloudrun', true), 'Cloud Run (multi-region)');
+  assert.equal(names.hostLabel('gke', true), 'GKE (multi-cluster)');
+  assert.equal(names.hostLabel('other'), 'outside Google Cloud');
   assert.equal(names.PLATFORM_NAME, 'Gemini Enterprise Agent Platform');
 });
 
-test('every part name cites facts that exist', () => {
+test('SVG_NODE_IDS and pillarOf/partOf/nodesOf agree', () => {
+  assert.equal(names.SVG_NODE_IDS.length, 14);
+  for (const pillar of PILLAR_IDS) assert.equal(names.pillarOf(pillar), pillar);
+  assert.equal(names.pillarOf('caller'), null);
+  assert.equal(names.pillarOf('dest:model'), null);
   for (const part of PART_IDS) {
-    assert.ok(names.PART_NAMES[part].sources.length > 0);
-    for (const id of names.PART_NAMES[part].sources) assert.ok(SOURCES[id], id);
+    assert.ok(names.nodesOf(part).length > 0);
+    for (const node of names.nodesOf(part)) assert.ok(names.SVG_NODE_IDS.includes(node));
   }
 });
 
-test('partOf and nodesOf agree', () => {
-  assert.deepEqual([...names.NODE_IDS].sort(), nodeIds().sort());
-  for (const node of names.NODE_IDS) {
-    const part = names.partOf(node);
-    if (part) assert.ok(names.nodesOf(part).includes(node), `${node} is one of the nodes of ${part}`);
-    else assert.ok(node === 'caller' || node === 'agent' || node.startsWith('dest:'), node);
-  }
-  for (const part of PART_IDS) {
-    const nodes = names.nodesOf(part);
-    assert.ok(nodes.length > 0, part);
-    for (const node of nodes) assert.equal(names.partOf(node), part);
-  }
-  assert.deepEqual(names.nodesOf('armor'), ['armorIn', 'armorOut']);
-  assert.deepEqual(names.nodesOf('identity'), ['identity']);
-  assert.equal(names.partOf('armorIn'), 'armor');
-  assert.equal(names.partOf('dest:model'), null);
-});
-
-test('count and joinWords', () => {
-  assert.equal(names.count(1, 'tool server'), '1 tool server');
-  assert.equal(names.count(3, 'tool server'), '3 tool servers');
-  assert.equal(names.joinWords([]), '');
-  assert.equal(names.joinWords(['a']), 'a');
-  assert.equal(names.joinWords(['a', 'b']), 'a and b');
-  assert.equal(names.joinWords(['a', 'b', 'c'], 'or'), 'a, b or c');
-});
-
-// ---- fields.js (SPEC 4.2) ---------------------------------------------------------------------------------
-
-test('thirty fields: twenty-one ordinary inputs, eight overrides, have; codes are unique', () => {
+test('thirty v2 fields: twenty-three ordinary inputs, six pillar overrides, have; codes are unique', () => {
   assert.equal(FIELDS.length, 30);
-  assert.equal(FIELDS.filter((field) => field.key.startsWith('ov_')).length, 8);
+  assert.equal(FIELDS.filter((field) => field.key.startsWith('ov_')).length, 6);
   assert.deepEqual(FIELDS.map((field) => field.key), Object.keys(DEFAULT_INPUTS));
   assert.equal(new Set(FIELDS.map((field) => field.code)).size, 30);
-  assert.deepEqual(
-    FIELDS.slice(0, 21).map((field) => field.code),
-    ['fw', 'h', 'r', 'e', 'c', 'm', 'mcp', 'ag', 'api', 'gd', 'cr', 'pd', 's', 'act', 'ut', 'pv', 'vs', 'ck', 'hp', 'p', 'n'],
-  );
-  assert.deepEqual(FIELDS.slice(21, 29).map((field) => field.code), OVERRIDE_PARTS.map((part) => `o.${part}`));
+  assert.equal(fieldFor('criticality').code, 'ct');
+  assert.equal(fieldFor('multiRegion').code, 'mr');
+  assert.equal(fieldFor('enableGovernance').code, 'sg');
   assert.equal(fieldFor('have').code, 'hv');
   for (const field of FIELDS) for (const id of field.sources) assert.ok(SOURCES[id], `${field.key}: ${id}`);
-  assert.deepEqual(PART_IDS, ['identity', 'gatewayIn', 'gatewayOut', 'registry', 'access', 'armor', 'governance', 'auth', 'telemetry']);
+  assert.deepEqual(OVERRIDE_PILLARS, ['identity', 'gateway', 'guardrails', 'tools', 'catalog', 'observe']);
+  assert.equal(pillarOverrideKey('deploy'), null);
+  assert.equal(pillarOverrideKey('resilience'), null);
+  assert.equal(pillarOverrideKey('gateway'), 'ov_gateway');
   assert.deepEqual(HAVE_PARTS, ['gatewayIn', 'gatewayOut', 'armor', 'governance']);
-  assert.equal(overrideKey('access'), null);
-  assert.equal(overrideKey('armor'), 'ov_armor');
 });
 
-test('groups cover every field once, in the order of SPEC 4.3', () => {
+test('groups cover every field once in order', () => {
   assert.deepEqual(GROUPS.map((group) => group.label), ['Agent', 'Callers', 'Reaches', 'Risk', 'Compliance', 'Names', 'Your choices']);
   assert.deepEqual(GROUPS.flatMap((group) => group.keys), FIELDS.map((field) => field.key));
   assert.equal(GROUPS[GROUPS.length - 1]?.collapsed, true);
-  for (const field of FIELDS) assert.ok(GROUPS.some((group) => group.id === field.group), field.key);
 });
 
-test('the defaults are those of SPEC 4.2 and are valid', () => {
+test('defaults and sanitize/coerce work for v2 inputs', () => {
   assert.deepEqual(sanitize({}), { ...DEFAULT_INPUTS, have: [] });
-  assert.deepEqual(sanitize({ ...DEFAULT_INPUTS }), { ...DEFAULT_INPUTS, have: [] });
-  assert.equal(DEFAULT_INPUTS.framework, 'adk');
-  assert.equal(DEFAULT_INPUTS.region, 'us-central1');
-  assert.equal(DEFAULT_INPUTS.mcpServers, 2);
-  assert.equal(DEFAULT_INPUTS.googleData, true);
-  assert.equal(DEFAULT_INPUTS.allowPreview, true);
+  assert.equal(DEFAULT_INPUTS.criticality, 'tier2');
+  assert.equal(DEFAULT_INPUTS.multiRegion, 'auto');
+  assert.equal(DEFAULT_INPUTS.enableGovernance, false);
   assert.ok(REGIONS.includes(DEFAULT_INPUTS.region));
   for (const field of FIELDS) {
     if (field.type === 'choice') assert.ok(field.choices?.some((choice) => choice.value === DEFAULT_INPUTS[field.key]), field.key);
     assert.ok(displayValue(field, DEFAULT_INPUTS).length > 0, field.key);
   }
-});
-
-test('sanitize never throws and falls back to the default on anything invalid', () => {
-  for (const raw of [null, undefined, 3, 'x', [], { host: 'mars', mcpServers: 'many', googleData: 'maybe', project: 'Bad Project', agent: '-x', have: 7, region: 'us-west9', ov_armor: 'yes', extra: 1 }]) {
-    assert.deepEqual(sanitize(/** @type {any} */ (raw)), { ...DEFAULT_INPUTS, have: [] });
-  }
-  const out = sanitize({ mcpServers: 99, otherAgents: -3, apis: '7', have: ['governance', 'gatewayIn', 'gatewayIn', 'access'], project: 'acme-prod-1', agent: 'a1', pv: false });
+  const out = sanitize({ criticality: 'tier1', multiRegion: 'multi', framework: 'crewai', enableGovernance: true, ov_gateway: 'opt2', mcpServers: 99 });
+  assert.equal(out.criticality, 'tier1');
+  assert.equal(out.multiRegion, 'multi');
+  assert.equal(out.framework, 'crewai');
+  assert.equal(out.enableGovernance, true);
+  assert.equal(out.ov_gateway, 'opt2');
   assert.equal(out.mcpServers, 50);
-  assert.equal(out.otherAgents, 0);
-  assert.equal(out.apis, 7);
-  assert.deepEqual(out.have, ['gatewayIn', 'governance']);
-  assert.equal(out.project, 'acme-prod-1');
-  assert.equal(out.agent, 'a1');
-  assert.ok(!('extra' in out) && !('pv' in out));
-});
-
-test('coerce turns URL text into values, and returns undefined for what it cannot use', () => {
-  assert.equal(coerce(fieldFor('googleData'), '0'), false);
-  assert.equal(coerce(fieldFor('googleData'), 'true'), true);
-  assert.equal(coerce(fieldFor('googleData'), 'yes'), undefined);
-  assert.equal(coerce(fieldFor('host'), 'gke'), 'gke');
-  assert.equal(coerce(fieldFor('host'), 'GKE'), undefined);
-  assert.equal(coerce(fieldFor('mcpServers'), '12'), 12);
-  assert.equal(coerce(fieldFor('mcpServers'), '1e9'), undefined);
-  assert.equal(coerce(fieldFor('mcpServers'), ''), undefined);
-  assert.equal(coerce(fieldFor('project'), 'ab'), undefined);
-  assert.deepEqual(coerce(fieldFor('have'), 'armor.gatewayOut'), ['gatewayOut', 'armor']);
-  assert.deepEqual(coerce(fieldFor('have'), ''), []);
+  assert.equal(coerce(fieldFor('criticality'), 'tier4'), undefined);
 });

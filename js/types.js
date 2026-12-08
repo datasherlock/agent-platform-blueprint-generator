@@ -1,19 +1,23 @@
 // @ts-check
 /**
- * @typedef {'adk'|'langgraph'|'langchain'|'llamaindex'|'ag2'|'custom'} Framework
+ * @typedef {'adk'|'langgraph'|'langchain'|'crewai'|'llamaindex'|'ag2'|'custom'} Framework
  * @typedef {'runtime'|'cloudrun'|'gke'|'other'} Host
- * @typedef {'trying'|'production'} Env
+ * @typedef {'tier3'|'tier2'|'tier1'} Criticality
+ * @typedef {'auto'|'single'|'multi'} MultiRegionMode
  * @typedef {'app'|'ge'|'agents'|'jobs'} Callers
  * @typedef {'public'|'internal'|'personal'|'regulated'} Sensitivity
+ * @typedef {'deploy'|'identity'|'gateway'|'guardrails'|'tools'|'catalog'|'observe'|'resilience'} PillarId
+ * @typedef {'auto'|'opt1'|'opt2'|'opt3'|'defer'} PillarOverride
+ * @typedef {'recommended'|'defer'} PillarVerdict
  * @typedef {'identity'|'gatewayIn'|'gatewayOut'|'registry'|'access'|'armor'|'governance'|'auth'|'telemetry'} PartId
  * @typedef {'gatewayIn'|'gatewayOut'|'armor'|'governance'} HavePart
- * @typedef {'auto'|'on'|'off'} Override
  *
  * @typedef {Object} Inputs
+ * @property {Criticality} criticality
+ * @property {MultiRegionMode} multiRegion
  * @property {Framework} framework
  * @property {Host} host
  * @property {string} region            one of fields.REGIONS
- * @property {Env} env
  * @property {Callers} callers
  * @property {'google'|'external'} model
  * @property {number} mcpServers
@@ -25,20 +29,19 @@
  * @property {Sensitivity} sensitivity
  * @property {'read'|'write'} actions
  * @property {boolean} untrusted
+ * @property {boolean} enableGovernance
  * @property {boolean} allowPreview
  * @property {boolean} vpcsc
  * @property {boolean} cmek
  * @property {boolean} hipaa
  * @property {string} project
  * @property {string} agent
- * @property {Override} ov_identity
- * @property {Override} ov_gatewayIn
- * @property {Override} ov_gatewayOut
- * @property {Override} ov_registry
- * @property {Override} ov_armor
- * @property {Override} ov_governance
- * @property {Override} ov_auth
- * @property {Override} ov_telemetry
+ * @property {PillarOverride} ov_identity
+ * @property {PillarOverride} ov_gateway
+ * @property {PillarOverride} ov_guardrails
+ * @property {PillarOverride} ov_tools
+ * @property {PillarOverride} ov_catalog
+ * @property {PillarOverride} ov_observe
  * @property {HavePart[]} have           sorted in PART_IDS order, no duplicates
  * @typedef {keyof Inputs} InputKey
  *
@@ -57,42 +60,95 @@
  * @property {Blocked} blocked           null when the part can be used here
  * @property {string} text               one sentence: the stage, or why it is blocked
  * @property {SourceId[]} sources
- * @property {SourceId[]} disagrees      the other side, where two pages disagree (5.1); usually empty
+ * @property {SourceId[]} disagrees      the other side, where two pages disagree; usually empty
  *
  * @typedef {Object} Decision
  * @property {PartId} part
  * @property {Status} auto               what the tool decides with this part's override on 'auto'
- * @property {Status} status             after the override
+ * @property {Status} status
  * @property {boolean} included          in the plan
- * @property {Override} override         always 'auto' for access
+ * @property {'auto'|'on'|'off'} override
  * @property {Basis} basis
- * @property {string} rule               rule id from SPEC section 5, e.g. 'W-OUT-1', 'D-GW-ID', 'F-REG-1'
- * @property {string} why                one or two plain sentences with live values
+ * @property {string} rule
+ * @property {string} why
  * @property {SourceId[]} sources        never empty
  * @property {Availability} availability
- * @property {InputKey[]} decidedBy      inputs shown under "Change it here"
- * @property {PartId[]} needs            parts this one requires
- * @property {PartId[]} neededBy         included parts that require this one
- * @property {boolean} have              ticked "already set up" (HavePart only)
+ * @property {InputKey[]} decidedBy
+ * @property {PartId[]} needs
+ * @property {PartId[]} neededBy
+ * @property {boolean} have
  *
+ * @typedef {Object} PillarOption
+ * @property {string} id
+ * @property {1|2|3} rank
+ * @property {string} name
+ * @property {string} shortName
+ * @property {string} summary
+ * @property {Stage} stage
+ * @property {boolean} available
+ * @property {string} [unavailableReason]
+ * @property {string} sla
+ * @property {string[]} pros
+ * @property {string[]} cons
+ * @property {SourceId[]} sources
+ * @property {Partial<Inputs>} [selectPatch]   present on deploy and resilience #2/#3 to switch host or multiRegion directly
+ *
+ * @typedef {Object} PillarGuide
+ * @property {string} provides
+ * @property {string} whenToUse
+ * @property {string} whenNotToUse
+ * @property {SourceId[]} sources
+ *
+ * @typedef {Object} PillarRecommendation
+ * @property {PillarId} pillar
+ * @property {string} title
+ * @property {PillarVerdict} verdict
+ * @property {string} deferTrigger
+ * @property {PillarOverride} override         always 'auto' for deploy and resilience
+ * @property {PillarOption} selectedOption
+ * @property {PillarOption[]} options          ranked #1, #2, (#3)
+ * @property {PillarGuide} guide
+ * @property {InputKey[]} decidedBy
+ * @property {SourceId[]} sources
+ *
+ * @typedef {Object} ResilienceProfile
+ * @property {Criticality} criticality
+ * @property {string} criticalityLabel
+ * @property {MultiRegionMode} multiRegionRequested
+ * @property {boolean} multiRegionActive
+ * @property {'native'|'customer-engineered'|'single-region'} haMode
+ * @property {string} haLabel
+ * @property {string} [compensatingPattern]
+ * @property {string} primaryRegion
+ * @property {string | null} secondaryRegion
+ * @property {string} topologyLabel
+ * @property {string} rpoTarget
+ * @property {string} rtoTarget
+ * @property {string} blueprintNote
+ * @property {string} verifiedSla
+ * @property {string} drGapNote
+ * @property {SourceId[]} sources
+ *
+ * @typedef {PillarId | 'caller' | 'dest:model' | 'dest:mcp' | 'dest:agent' | 'dest:api' | 'dest:google'} SvgNodeId
+ * @typedef {SvgNodeId} NodeId
  * @typedef {'model'|'mcp'|'agent'|'api'|'google'|'platform'|'blocked'} DestKind
- * @typedef {'caller'|'agent'|'identity'|'auth'|'gatewayIn'|'armorIn'|'gatewayOut'|'access'|'registry'|'armorOut'|'governance'|'telemetry'
- *   |'dest:model'|'dest:mcp'|'dest:agent'|'dest:api'|'dest:google'|'dest:platform'|'dest:blocked'} NodeId
  * @typedef {'sign-in'|'in-door'|'in-screen'|'run'|'model-ask'|'gov-check'|'as-itself'|'credential'|'out-check'|'out-screen'|'answer'|'reply-screen'|'record'} HopId
+ *
  * @typedef {Object} Hop
  * @property {HopId} id
- * @property {NodeId[]} nodes            nodes to emphasise, in order; only nodes drawn in this plan
- * @property {PartId | null} part        the part that acts on this hop, if any
- * @property {boolean} active            false: that part is not in the plan (or cannot read this traffic)
+ * @property {SvgNodeId[]} nodes
+ * @property {PillarId | null} pillar
+ * @property {PartId | null} part
+ * @property {boolean} active
  * @property {string} title              at most 4 words
- * @property {string} text               one sentence, already chosen for active or not
- * @property {SourceId[]} sources        may be empty only for hop 'sign-in' when callers is not 'app'
+ * @property {string} text
+ * @property {SourceId[]} sources
  *
  * @typedef {'yes'|'partly'|'no'|'na'} Mark
  * @typedef {{ mark: Mark, text: string, sources: SourceId[] }} Cover
  * @typedef {Object} Destination
  * @property {DestKind} kind
- * @property {number} count              1 for model, google, platform, blocked
+ * @property {number} count
  * @property {string} label
  * @property {{ allowed: Cover, screened: Cover, judged: Cover }} covers
  * @property {SourceId[]} sources
@@ -100,33 +156,41 @@
  * @typedef {Object} Plan
  * @property {Inputs} inputs
  * @property {Record<PartId, Decision>} decisions
+ * @property {Record<PillarId, PillarRecommendation>} pillars
+ * @property {ResilienceProfile} resilience
+ * @property {boolean} apigeeExtProc
+ * @property {boolean} multiRegionActive
+ * @property {string | null} secondaryRegion
  * @property {{ in: boolean, mcp: boolean, a2a: boolean, model: boolean, any: boolean }} screenable
  * @property {{ in: boolean, out: boolean }} armorOn
  * @property {{ needed: boolean, why: string, sources: SourceId[] }} network
  * @property {boolean} watchOnly
  * @property {Hop[]} flow                in request order
  * @property {Destination[]} destinations
- * @property {number} destinationCount   tool servers + agents + APIs + outside model
+ * @property {number} destinationCount
  * @property {{ needed: number, optional: number, notNeeded: number, unavailable: number, preview: number, fixed: number }} counts
  *
- * @typedef {'apis'|'roles'|'network'|'armor-template'|'gateway-out'|'gateway-in'|'armor-attach'|'auth-provider'|'agent-roles'|'telemetry'|'deploy'|'register'|'auth-binding'|'access-policy'|'grant-data'|'governance-engine'|'governance-policy'|'publish-ge'|'verify'|'enforce'} StepId
+ * @typedef {'apis'|'roles'|'network'|'armor-template'|'gateway-out'|'gateway-in'|'armor-attach'|'auth-provider'|'agent-roles'|'telemetry'|'deploy'|'register'|'auth-binding'|'access-policy'|'grant-data'|'governance-engine'|'governance-policy'|'publish-ge'|'verify'|'enforce'
+ *   |'cloudrun-deploy'|'alb-armor-ingress'|'swp-egress'|'gke-ha-ingress'|'apigee-gateway'|'secret-manager'|'direct-armor'|'otlp-telemetry'|'genai-eval'|'wif-external'} StepId
  * @typedef {Object} Command
  * @property {'gcloud'|'file'|'python'|'rest'|'none'} tool
- * @property {string} [file]             for 'file': the name of the file the here-document writes
- * @property {string} code               placeholders already substituted; for 'none', the sentence to print
- * @property {SourceId[]} sources        the facts the template is built from; never empty
- * @property {string} url                the documentation page for this command
+ * @property {string} [file]
+ * @property {string} code
+ * @property {SourceId[]} sources        never empty
+ * @property {string} url
+ *
  * @typedef {Object} Step
  * @property {StepId} id
- * @property {PartId[]} parts            parts this step serves; empty for apis, roles, deploy, verify
+ * @property {PartId[]} parts
+ * @property {PillarId[]} [pillars]
  * @property {string} title
  * @property {string} why
  * @property {'project'|'agent'} scope
- * @property {StepId[]} after            only ids present in this plan
+ * @property {StepId[]} after
  * @property {boolean} done
  * @property {boolean} fixedAtCreate
  * @property {Command[]} commands        never empty
- * @property {string[]} terraform        Terraform resource names the documentation gives for this step; may be empty
+ * @property {string[]} terraform
  * @property {SourceId[]} sources
  *
  * @typedef {'error'|'warn'|'info'} Level
@@ -137,34 +201,49 @@
  * @property {string} text
  * @property {SourceId[]} sources        never empty
  * @property {PartId} [part]
- * @property {{ label: string, patch: Partial<Inputs> }[]} fixes   first is the main fix; may be empty
+ * @property {PillarId} [pillar]
+ * @property {{ label: string, patch: Partial<Inputs> }[]} fixes
  *
  * @typedef {Object} Evaluation
  * @property {Inputs} inputs
  * @property {Plan} plan
+ * @property {readonly PillarId[]} pillarOrder
+ * @property {Record<PillarId, PillarRecommendation>} pillars
+ * @property {ResilienceProfile} resilience
  * @property {Step[]} steps
  * @property {Check[]} checks            sorted error, warn, info
  *
- * @typedef {'framework'|'host'|'callers'|'destinations'|'sensitivity'|'actions'} BlankId
+ * @typedef {Object} EvaluationDiff
+ * @property {{ key: InputKey, label: string, from: string, to: string }[]} changedInputs
+ * @property {{ pillar: PillarId, title: string, fromVerdict: PillarVerdict, toVerdict: PillarVerdict, fromOptionId: string, toOptionId: string, fromOptionName: string, toOptionName: string, reason: string }[]} pillarChanges
+ * @property {{ field: string, from: string, to: string }[]} resilienceChanges
+ * @property {Check[]} addedChecks
+ * @property {Check[]} resolvedChecks
+ * @property {{ added: StepId[], removed: StepId[], fromCount: number, toCount: number }} stepsDelta
+ *
+ * @typedef {'criticality'|'framework'|'host'|'callers'|'destinations'|'sensitivity'|'actions'} BlankId
  * @typedef {{ text: string, blank?: BlankId }} SentencePart
- * @typedef {{ title: string, detail: string, parts: PartId[], inputs: InputKey[], sources: SourceId[] }} DerivationStep
+ * @typedef {{ title: string, detail: string, pillars: PillarId[], parts: PartId[], inputs: InputKey[], sources: SourceId[] }} DerivationStep
  * @typedef {{ text: string, tab?: InspectorTab, level?: Level }} StatusSegment
- * @typedef {{ id: 'script'|'deploy'|'checklist', label: string, language: 'bash'|'python'|'markdown', code: string }} Export
+ * @typedef {'script'|'deploy'|'checklist'|'brief'} ExportId
+ * @typedef {{ id: ExportId, label: string, language: 'bash'|'python'|'markdown', code: string }} Export
  * @typedef {{ found: { part: PartId, line: string }[], findings: Check[], unread: string[] }} ImportResult
  * @typedef {{ key: InputKey, code: string, type: 'choice'|'integer'|'boolean'|'text'|'parts', label: string, help: string, group: string, choices?: { value: string, label: string }[], min?: number, max?: number, pattern?: string, sources: SourceId[] }} Field
  *
- * @typedef {'plan'|'explain'|'checks'|'setup'} InspectorTab
+ * @typedef {'plan'|'explain'|'compare'|'checks'|'setup'} InspectorTab
  * @typedef {Object} Ui
- * @property {NodeId | null} selected    the node being explained
+ * @property {SvgNodeId | null} selected
  * @property {InspectorTab} tab
  * @property {'closed'|'open'|'docked'} inputs
- * @property {'picture'|'details'|'inputs'} pane   small screens
- * @property {number | null} hop         index into plan.flow while following a request, else null
- * @property {boolean} skipDone          commands dialog: leave out steps already set up
- * @property {Export['id']} exportId
+ * @property {'picture'|'details'|'inputs'} pane
+ * @property {number | null} hop
+ * @property {boolean} skipDone
+ * @property {ExportId} exportId
  *
  * @typedef {Object} Model
  * @property {Evaluation} now
+ * @property {Evaluation | null} baseline
+ * @property {EvaluationDiff | null} diff
  * @property {{ canUndo: boolean, canRedo: boolean, undoLabel: string, redoLabel: string }} history
  * @property {boolean} isDefault
  * @property {Ui} ui
@@ -175,8 +254,8 @@
  * @property {() => void} redo
  * @property {() => void} reset
  * @property {(patch: Partial<Ui>) => void} setUi
- * @property {(node: NodeId | null) => void} select         explain a node (switches to the Explain tab); null clears
- * @property {(node: NodeId | null) => void} highlight      light up without selecting
+ * @property {(node: SvgNodeId | null) => void} select
+ * @property {(node: SvgNodeId | null) => void} highlight
  * @property {(blank: BlankId, anchor: HTMLElement) => void} openBlank
  * @property {(group?: string, keys?: InputKey[]) => void} openInputs
  * @property {() => void} closeInputs
@@ -187,6 +266,13 @@
  * @property {(text: string, message: string) => void} copy
  * @property {() => void} copyLink
  * @property {() => void} copySummary
+ * @property {() => void} pinBaseline
+ * @property {() => void} unpinBaseline
+ * @property {() => void} restoreBaseline
+ * @property {(patch: Partial<Inputs>, label: string) => void} runWhatIf
+ * @property {() => void} downloadSvg
+ * @property {() => void} downloadPng
+ * @property {() => void} downloadBrief
  *
  * @typedef {{ el: HTMLElement, update: (model: Model) => void }} View
  */

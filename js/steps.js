@@ -15,6 +15,7 @@
  * @typedef {import('./types.js').Step} Step
  * @typedef {import('./types.js').StepId} StepId
  * @typedef {import('./types.js').PartId} PartId
+ * @typedef {import('./types.js').PillarId} PillarId
  * @typedef {import('./types.js').Host} Host
  * @typedef {import('./types.js').Command} Command
  * @typedef {import('./types.js').SourceId} SourceId
@@ -25,10 +26,30 @@ import { FACTS } from './facts.js';
 import { hostShort } from './names.js';
 
 /** @param {Plan} plan @param {PartId} part */
-const has = (plan, part) => plan.decisions[part].included;
+const has = (plan, part) => Boolean(plan.decisions?.[part]?.included);
 
 /** @param {Plan} plan @param {import('./types.js').HavePart} part */
 const have = (plan, part) => plan.inputs.have.includes(part);
+
+/** @param {Plan} plan @param {PillarId} pillar */
+const pillarOpt = (plan, pillar) => plan.pillars?.[pillar]?.selectedOption?.id ?? '';
+
+/** @param {Plan} plan @param {PillarId} pillar */
+const pillarActive = (plan, pillar) => plan.pillars?.[pillar]?.verdict === 'recommended';
+
+/** All 10 v2 alternative StepIds. @type {readonly StepId[]} */
+export const V2_STEP_IDS = Object.freeze([
+  'cloudrun-deploy',
+  'alb-armor-ingress',
+  'swp-egress',
+  'gke-ha-ingress',
+  'apigee-gateway',
+  'secret-manager',
+  'direct-armor',
+  'otlp-telemetry',
+  'genai-eval',
+  'wif-external',
+]);
 
 /** @param {SourceId} id */
 function urlOf(id) {
@@ -53,6 +74,7 @@ export function telemetryNeedsSetup(plan) {
  * @typedef {Object} CatalogueEntry
  * @property {StepId} id
  * @property {PartId[]} parts
+ * @property {PillarId[]} pillars
  * @property {(plan: Plan) => string} title
  * @property {(plan: Plan) => boolean} when
  * @property {'project'|'agent'} scope
@@ -66,7 +88,7 @@ export function telemetryNeedsSetup(plan) {
 function deployTitle(plan) {
   const doors = (has(plan, 'gatewayIn') ? 1 : 0) + (has(plan, 'gatewayOut') ? 1 : 0);
   const identity = has(plan, 'identity') ? ' with its own identity' : '';
-  const behind = doors === 0 ? '' : doors === 1 ? ', behind its door' : ', behind its doors';
+  const behind = doors === 0 ? '' : doors === 1 ? ', behind its gateway' : ', behind its gateways';
   return `Create the agent${identity}${behind}`;
 }
 
@@ -76,13 +98,14 @@ function registerTitle(plan) {
   return n === 1 ? 'List the 1 destination' : `List the ${n} destinations`;
 }
 
-const DOORS_FIRST = 'The agent is bound to its doors in the create call, so the doors come first.';
+const DOORS_FIRST = 'The agent is bound to its gateways in the create call, so the gateways come first.';
 
-/** The step catalogue of SPEC 10.1, in catalogue order. @type {readonly CatalogueEntry[]} */
+/** The step catalogue of SPEC 10.1 and SPEC-v2 §7, in catalogue order. @type {readonly CatalogueEntry[]} */
 export const CATALOGUE = Object.freeze([
   {
     id: 'apis',
     parts: [],
+    pillars: ['deploy'],
     title: () => 'Switch on the services',
     when: () => true,
     scope: 'project',
@@ -94,6 +117,7 @@ export const CATALOGUE = Object.freeze([
   {
     id: 'roles',
     parts: [],
+    pillars: ['deploy', 'identity'],
     title: () => "Roles for you and for Google's service accounts",
     when: () => true,
     scope: 'project',
@@ -105,22 +129,24 @@ export const CATALOGUE = Object.freeze([
   {
     id: 'network',
     parts: ['gatewayOut'],
+    pillars: ['gateway'],
     title: () => 'Prepare the private network link',
     when: (plan) => plan.network.needed,
     scope: 'project',
     after: ['apis', 'roles'],
-    why: 'The link has to exist when the exit door is created.',
+    why: 'The link has to exist when the egress gateway is created.',
     sources: ['gwn-recreate-gateway', 'gwn-attachment-immutable'],
     fixedAtCreate: true,
   },
   {
     id: 'armor-template',
     parts: ['armor'],
+    pillars: ['guardrails'],
     title: () => 'Create the screening template',
     when: (plan) => has(plan, 'armor'),
     scope: 'project',
     after: ['apis'],
-    why: "The template has to exist, in the door's region, before it is attached.",
+    why: "The template has to exist, in the gateway's region, before it is attached.",
     sources: [
       'arm-same-region',
       'arm-location-immutable',
@@ -135,7 +161,8 @@ export const CATALOGUE = Object.freeze([
   {
     id: 'gateway-out',
     parts: ['gatewayOut'],
-    title: () => 'Create the exit door, watch-only',
+    pillars: ['gateway'],
+    title: () => 'Create the egress gateway, watch-only',
     when: (plan) => has(plan, 'gatewayOut'),
     scope: 'project',
     after: ['apis', 'roles', 'network'],
@@ -146,7 +173,8 @@ export const CATALOGUE = Object.freeze([
   {
     id: 'gateway-in',
     parts: ['gatewayIn'],
-    title: () => 'Create the front door',
+    pillars: ['gateway'],
+    title: () => 'Create the ingress gateway',
     when: (plan) => has(plan, 'gatewayIn'),
     scope: 'project',
     after: ['apis', 'roles'],
@@ -157,17 +185,19 @@ export const CATALOGUE = Object.freeze([
   {
     id: 'armor-attach',
     parts: ['armor'],
-    title: () => 'Attach screening to the doors',
+    pillars: ['guardrails'],
+    title: () => 'Attach Model Armor screening to the gateways',
     when: (plan) => has(plan, 'armor'),
     scope: 'project',
     after: ['armor-template', 'gateway-out', 'gateway-in'],
-    why: 'Screening is attached to a door that exists.',
+    why: 'Model Armor screening is attached to a gateway that exists.',
     sources: ['az-cmd-ma-policy'],
     fixedAtCreate: false,
   },
   {
     id: 'auth-provider',
     parts: ['auth'],
+    pillars: ['identity', 'tools'],
     title: () => 'Put outside keys and sign-ins in the vault',
     when: (plan) => has(plan, 'auth'),
     scope: 'project',
@@ -177,8 +207,75 @@ export const CATALOGUE = Object.freeze([
     fixedAtCreate: false,
   },
   {
+    id: 'secret-manager',
+    parts: [],
+    pillars: ['identity', 'tools'],
+    title: () => 'Store outside keys in Secret Manager',
+    when: (plan) =>
+      plan.inputs.creds !== 'none' &&
+      !has(plan, 'auth') &&
+      (pillarActive(plan, 'identity') || pillarActive(plan, 'tools')),
+    scope: 'project',
+    after: ['apis', 'roles'],
+    why: 'Holds API keys and credentials in Secret Manager when Auth Manager is not used.',
+    sources: ['alt-sec-secret-manager', 'ha-secret-sla'],
+    fixedAtCreate: false,
+  },
+  {
+    id: 'wif-external',
+    parts: [],
+    pillars: ['identity'],
+    title: () => 'Set up external Workload Identity Federation',
+    when: (plan) => pillarOpt(plan, 'identity') === 'id-external-wif',
+    scope: 'project',
+    after: ['apis'],
+    why: 'Lets workloads outside Google Cloud exchange federated tokens without service account keys.',
+    sources: ['alt-id-wif-external'],
+    fixedAtCreate: false,
+  },
+  {
+    id: 'gke-ha-ingress',
+    parts: [],
+    pillars: ['deploy', 'identity', 'resilience'],
+    title: (plan) =>
+      plan.multiRegionActive
+        ? 'Set up GKE regional clusters, Multi-cluster Gateway, and WIF'
+        : 'Set up GKE regional cluster and Workload Identity Federation',
+    when: (plan) => plan.inputs.host === 'gke',
+    scope: 'project',
+    after: ['apis', 'roles'],
+    why: 'Replicates the control plane across zones and binds Kubernetes service accounts via Workload Identity Federation without static keys.',
+    sources: ['ha-gke-regional-ha', 'alt-id-gke-wif'],
+    fixedAtCreate: false,
+  },
+  {
+    id: 'alb-armor-ingress',
+    parts: [],
+    pillars: ['gateway', 'resilience'],
+    title: () => 'Set up External Load Balancer and Cloud Armor ingress',
+    when: (plan) => pillarActive(plan, 'gateway') && pillarOpt(plan, 'gateway') === 'gw-alb-armor-swp',
+    scope: 'project',
+    after: ['apis', 'roles'],
+    why: 'Provides a global entry point, DDoS protection, and cross-region failover.',
+    sources: ['ha-alb-serverless-neg', 'alt-gw-cloud-armor', 'ha-lb-sla', 'ha-armor-sla'],
+    fixedAtCreate: false,
+  },
+  {
+    id: 'swp-egress',
+    parts: [],
+    pillars: ['gateway'],
+    title: () => 'Set up Secure Web Proxy egress',
+    when: (plan) => pillarActive(plan, 'gateway') && pillarOpt(plan, 'gateway') === 'gw-alb-armor-swp',
+    scope: 'project',
+    after: ['apis', 'roles'],
+    why: 'Acts as an outbound security checkpoint for VPC workloads calling external hosts.',
+    sources: ['alt-gw-swp-egress', 'ha-swp-sla'],
+    fixedAtCreate: false,
+  },
+  {
     id: 'agent-roles',
     parts: ['identity'],
+    pillars: ['identity'],
     title: () => 'Give all agents in the project their baseline roles',
     when: (plan) => has(plan, 'identity'),
     scope: 'project',
@@ -190,6 +287,7 @@ export const CATALOGUE = Object.freeze([
   {
     id: 'telemetry',
     parts: ['telemetry'],
+    pillars: ['observe'],
     title: () => 'Set the agent up to send records',
     when: telemetryNeedsSetup,
     scope: 'agent',
@@ -199,19 +297,47 @@ export const CATALOGUE = Object.freeze([
     fixedAtCreate: false,
   },
   {
+    id: 'otlp-telemetry',
+    parts: [],
+    pillars: ['observe'],
+    title: () => 'Send OpenTelemetry traces to the Telemetry API',
+    when: (plan) =>
+      pillarActive(plan, 'observe') &&
+      (pillarOpt(plan, 'observe') === 'obs-otlp-eval' || pillarOpt(plan, 'observe') === 'obs-self-otel'),
+    scope: 'agent',
+    after: ['apis', 'telemetry'],
+    why: 'Captures agent spans, prompts, and correlated logs for non-ADK frameworks or non-Runtime hosts.',
+    sources: ['alt-obs-otlp-endpoint', 'alt-obs-otlp-url'],
+    fixedAtCreate: false,
+  },
+  {
     id: 'deploy',
     parts: [],
+    pillars: ['deploy', 'resilience'],
     title: deployTitle,
-    when: () => true,
+    when: (plan) => plan.inputs.host !== 'cloudrun',
     scope: 'agent',
-    after: ['gateway-out', 'gateway-in', 'agent-roles', 'telemetry', 'auth-provider'],
+    after: ['gateway-out', 'gateway-in', 'agent-roles', 'telemetry', 'otlp-telemetry', 'auth-provider', 'secret-manager', 'gke-ha-ingress', 'wif-external'],
     why: 'Identity and doors are set in this call.',
     sources: ['gw-cmd-deploy-identity'],
     fixedAtCreate: true,
   },
   {
+    id: 'cloudrun-deploy',
+    parts: [],
+    pillars: ['deploy', 'identity', 'resilience'],
+    title: (plan) => (plan.multiRegionActive ? 'Deploy multi-region Cloud Run service' : 'Deploy Cloud Run service'),
+    when: (plan) => plan.inputs.host === 'cloudrun',
+    scope: 'agent',
+    after: ['apis', 'roles', 'secret-manager', 'alb-armor-ingress', 'swp-egress'],
+    why: 'Deploys the agent container with a dedicated service identity and multi-region failover when needed.',
+    sources: ['alt-id-run-service-identity', 'ha-run-sla'],
+    fixedAtCreate: false,
+  },
+  {
     id: 'register',
     parts: ['registry'],
+    pillars: ['catalog', 'tools'],
     title: registerTitle,
     when: (plan) => has(plan, 'registry') && plan.destinationCount > 0,
     scope: 'project',
@@ -223,10 +349,11 @@ export const CATALOGUE = Object.freeze([
   {
     id: 'auth-binding',
     parts: ['auth'],
+    pillars: ['identity', 'tools'],
     title: () => 'Let the agent use the vault entries',
     when: (plan) => has(plan, 'auth'),
     scope: 'agent',
-    after: ['deploy', 'auth-provider', 'register'],
+    after: ['deploy', 'cloudrun-deploy', 'auth-provider', 'register'],
     why: "The grant names the agent's identity; the binding names the agent's and the destination's list entries.",
     sources: ['am-cmd-grant-user', 'am-cmd-binding'],
     fixedAtCreate: false,
@@ -234,10 +361,11 @@ export const CATALOGUE = Object.freeze([
   {
     id: 'access-policy',
     parts: ['access'],
+    pillars: ['gateway'],
     title: () => 'Write the access rules and attach them',
     when: (plan) => has(plan, 'access'),
     scope: 'agent',
-    after: ['deploy', 'register', 'gateway-out'],
+    after: ['deploy', 'cloudrun-deploy', 'register', 'gateway-out'],
     why: "A rule for one agent needs that agent's identity, which exists once it is created.",
     sources: ['id-effective-identity', 'gw-llm-access'],
     fixedAtCreate: false,
@@ -245,28 +373,59 @@ export const CATALOGUE = Object.freeze([
   {
     id: 'grant-data',
     parts: ['identity'],
+    pillars: ['identity'],
     title: () => 'Give the agent access to Google Cloud data',
-    when: (plan) => plan.inputs.googleData && has(plan, 'identity'),
+    when: (plan) => plan.inputs.googleData && (has(plan, 'identity') || plan.inputs.host !== 'runtime'),
     scope: 'agent',
-    after: ['deploy'],
+    after: ['deploy', 'cloudrun-deploy', 'wif-external'],
     why: "Grants name the agent's identity.",
     sources: ['id-principal-format'],
     fixedAtCreate: false,
   },
   {
+    id: 'apigee-gateway',
+    parts: [],
+    pillars: ['gateway', 'guardrails', 'tools'],
+    title: (plan) => (plan.apigeeExtProc ? 'Attach Apigee extension processor to the egress gateway' : 'Configure Apigee AI Gateway'),
+    when: (plan) =>
+      (pillarActive(plan, 'gateway') &&
+        (pillarOpt(plan, 'gateway') === 'gw-apigee-standalone' || pillarOpt(plan, 'gateway') === 'gw-apigee-extproc')) ||
+      (pillarActive(plan, 'guardrails') && pillarOpt(plan, 'guardrails') === 'guard-apigee-armor') ||
+      (pillarActive(plan, 'tools') && pillarOpt(plan, 'tools') === 'tools-apigee-mcp'),
+    scope: 'project',
+    after: ['apis', 'roles', 'gateway-out'],
+    why: 'Enforces API product quotas, token limits, and REST-to-MCP tool server translation.',
+    sources: ['alt-gw-apigee-when', 'alt-gw-apigee-token-quota'],
+    fixedAtCreate: false,
+  },
+  {
+    id: 'direct-armor',
+    parts: [],
+    pillars: ['guardrails'],
+    title: () => 'Create Model Armor template and call direct sanitize API',
+    when: (plan) => pillarActive(plan, 'guardrails') && pillarOpt(plan, 'guardrails') === 'guard-direct-armor',
+    scope: 'project',
+    after: ['apis', 'armor-template'],
+    why: 'Screens prompts and model responses directly via regional REST endpoints.',
+    sources: ['alt-arm-direct-sanitize-prompt', 'alt-arm-direct-sanitize-response', 'arm-cmd-template-create'],
+    fixedAtCreate: false,
+  },
+  {
     id: 'governance-engine',
     parts: ['governance'],
+    pillars: ['guardrails'],
     title: () => 'Switch on the action-rules engine',
     when: (plan) => has(plan, 'governance'),
     scope: 'project',
     after: ['gateway-out', 'network'],
-    why: 'The engine is linked to the exit door.',
+    why: 'The engine is linked to the egress gateway.',
     sources: ['gov-gateway-first'],
     fixedAtCreate: false,
   },
   {
     id: 'governance-policy',
     parts: ['governance'],
+    pillars: ['guardrails'],
     title: () => 'Write the action rules',
     when: (plan) => has(plan, 'governance'),
     scope: 'agent',
@@ -278,17 +437,31 @@ export const CATALOGUE = Object.freeze([
   {
     id: 'publish-ge',
     parts: [],
+    pillars: ['deploy'],
     title: () => 'Add the agent to Gemini Enterprise',
     when: (plan) => plan.inputs.callers === 'ge',
     scope: 'agent',
-    after: ['deploy'],
+    after: ['deploy', 'cloudrun-deploy'],
     why: 'The app registers an agent that already exists.',
     sources: ['ge-cmd-register-body'],
     fixedAtCreate: false,
   },
   {
+    id: 'genai-eval',
+    parts: [],
+    pillars: ['observe'],
+    title: () => 'Evaluate agent traces with Vertex AI Gen AI evaluation',
+    when: (plan) => pillarActive(plan, 'observe'),
+    scope: 'agent',
+    after: ['deploy', 'cloudrun-deploy', 'otlp-telemetry'],
+    why: 'Runs simulated conversations and scores multi-turn task success and tool use.',
+    sources: ['eval-cmd-run-inference', 'eval-cmd-evaluate', 'alt-eval-genai-client', 'eval-telemetry-required', 'eval-adk-env'],
+    fixedAtCreate: false,
+  },
+  {
     id: 'verify',
     parts: [],
+    pillars: ['observe'],
     title: () => 'Check that it works',
     when: () => true,
     scope: 'agent',
@@ -300,7 +473,8 @@ export const CATALOGUE = Object.freeze([
   {
     id: 'enforce',
     parts: ['gatewayOut'],
-    title: () => 'Switch the exit door from watch-only to enforcing',
+    pillars: ['gateway'],
+    title: () => 'Switch the egress gateway from watch-only to enforcing',
     when: (plan) => plan.watchOnly,
     scope: 'project',
     after: ['verify'],
@@ -309,6 +483,9 @@ export const CATALOGUE = Object.freeze([
     fixedAtCreate: false,
   },
 ]);
+
+/** All 30 StepIds in catalogue order. @type {readonly StepId[]} */
+export const STEP_IDS = Object.freeze(CATALOGUE.map((entry) => entry.id));
 
 /**
  * Terraform resource names the documentation gives, by step, each with the fact whose quote holds it.
@@ -769,7 +946,7 @@ t('deploy.tail', 'deploy', 'python', [], raw`
   },
 )
 `, undefined, 'gw-cmd-deploy-call');
-t('deploy.cloudrun', 'deploy', 'gcloud', ['gwh-cmd-run-deploy', 'gwh-cmd-run-env', 'id-cmd-cloud-run-flags', 'reg-cmd-cloud-run-agent-flag'], raw`
+t('deploy.cloudrun', 'cloudrun-deploy', 'gcloud', ['gwh-cmd-run-deploy', 'gwh-cmd-run-env', 'id-cmd-cloud-run-flags', 'reg-cmd-cloud-run-agent-flag'], raw`
 gcloud beta run deploy SERVICE_NAME \
  --image=IMAGE_URL \
  --network=VPC_NETWORK_NAME \
@@ -781,6 +958,53 @@ gcloud beta run deploy SERVICE_NAME \
  --set-env-vars="GOOGLE_API_USE_CLIENT_CERTIFICATE=false,GOOGLE_API_USE_MTLS_ENDPOINT=never" \
  --region=REGION \
  --project=PROJECT_ID
+`);
+t('cloudrun.multiregion', 'cloudrun-deploy', 'gcloud', ['ha-run-multiregion-cmd'], raw`
+gcloud run deploy SERVICE_NAME \
+    --image=IMAGE_URL \
+    --regions=REGIONS
+`);
+
+// --- v2 alternative steps
+t('secret.env', 'secret-manager', 'python', ['rt-cmd-opt-secret-env'], raw`
+# Expose a Secret Manager secret as an environment variable in the Agent Runtime deploy config.
+"secret_env": {
+    "CLOUD_SQL_CREDENTIALS_SECRET": {"secret": SECRET_ID, "version": SECRET_VERSION_ID},
+}
+`);
+t('direct-armor.prompt', 'direct-armor', 'rest', ['alt-arm-direct-sanitize-prompt'], raw`
+# Screen a user prompt at the regional Model Armor endpoint.
+curl -X POST \
+  -H "Authorization: Bearer $(gcloud auth print-access-token)" \
+  -H "Content-Type: application/json" \
+  -d REQUEST_BODY \
+  "https://modelarmor.LOCATION.rep.googleapis.com/v1/projects/PROJECT_ID/locations/LOCATION/templates/TEMPLATE_ID:sanitizeUserPrompt"
+`);
+t('direct-armor.response', 'direct-armor', 'rest', ['alt-arm-direct-sanitize-response'], raw`
+# Screen a model response at the regional Model Armor endpoint.
+curl -X POST \
+  -H "Authorization: Bearer $(gcloud auth print-access-token)" \
+  -H "Content-Type: application/json" \
+  -d REQUEST_BODY \
+  "https://modelarmor.LOCATION.rep.googleapis.com/v1/projects/PROJECT_ID/locations/LOCATION/templates/TEMPLATE_ID:sanitizeModelResponse"
+`);
+t('otlp.endpoint', 'otlp-telemetry', 'file', ['alt-obs-otlp-url'], raw`
+# Documented OTLP Telemetry API endpoint URL: https://telemetry.googleapis.com
+# Java/JVM system property example from docs (Python OpenTelemetry SDKs set OTEL_EXPORTER_OTLP_ENDPOINT="https://telemetry.googleapis.com"):
+-Dotel.exporter.otlp.endpoint=https://telemetry.googleapis.com
+`, 'otel.properties');
+t('eval.run', 'genai-eval', 'python', ['eval-cmd-run-inference'], raw`
+traces = client.evals.run_inference(
+    agent=my_agent,
+    src=eval_dataset,
+    config={"user_simulator_config": {"max_turn": 5}}
+)
+`);
+t('eval.score', 'genai-eval', 'python', ['eval-cmd-evaluate'], raw`
+eval_result = client.evals.evaluate(
+    traces=traces,
+    metrics=[ "MULTI_TURN_TASK_SUCCESS", "MULTI_TURN_TOOL_USE_QUALITY" ]
+)
 `);
 
 // --- register
@@ -1127,7 +1351,7 @@ export const NOTES = Object.freeze({
     sources: ['ge-a2a-any-host'],
   },
   'verify.logs': {
-    text: 'In Logs Explorer, read the exit door\'s log with this query:\nresource.type="networkservices.googleapis.com/Gateway"\nresource.labels.location="REGION"\nresource.labels.gateway_name="AGENT_GATEWAY_NAME"',
+    text: 'In Logs Explorer, read the egress gateway\'s log with this query:\nresource.type="networkservices.googleapis.com/Gateway"\nresource.labels.location="REGION"\nresource.labels.gateway_name="AGENT_GATEWAY_NAME"',
     sources: ['gw-cmd-log-query'],
   },
   'verify.identity': {
@@ -1145,6 +1369,82 @@ export const NOTES = Object.freeze({
   'host.other': {
     text: 'This tool gives full commands for Agent Runtime only. For {host}, follow the set-up page.',
     sources: ['gwh-cmd-xc-apis-1'],
+  },
+  'cloudrun.sa': {
+    text: 'Use a dedicated Cloud Run service identity instead of the default Compute Engine service account, which may hold the Editor role.',
+    sources: ['alt-id-run-service-identity', 'alt-id-run-avoid-default-sa'],
+  },
+  'v2.alb-armor-ingress': {
+    text: 'The documentation gives no single command for this step. Configure a global external Application Load Balancer with serverless Network Endpoint Group (NEG) backends (at least 99.99% SLA) and Google Cloud Armor (at least 99.99% globally-scoped SLA) for ingress.',
+    sources: ['ha-alb-serverless-neg', 'alt-gw-cloud-armor', 'ha-lb-sla', 'ha-armor-sla'],
+  },
+  'v2.alb-failover': {
+    text: 'Configure Cloud Run service health with Serverless NEGs for automated cross-region failover and failback.',
+    sources: ['ha-run-failover-health'],
+  },
+  'v2.swp-egress': {
+    text: 'The documentation gives no single command for this step. Route outbound Virtual Private Cloud (VPC) traffic through Secure Web Proxy (99.99% SLA), optionally paired with Cloud NAT and Cloud Next Generation Firewall (NGFW).',
+    sources: ['alt-gw-swp-egress', 'ha-swp-sla', 'alt-gw-cloud-nat', 'alt-gw-cloud-ngfw'],
+  },
+  'v2.gke-ha-ingress': {
+    text: 'Use a regional GKE cluster (99.95% control plane SLA) to replicate the control plane across zones, with Workload Identity Federation for GKE.',
+    sources: ['ha-gke-regional-ha', 'alt-id-gke-wif', 'ha-gke-sla'],
+  },
+  'v2.gke-mc-gateway': {
+    text: 'Deploy a GKE Multi-cluster Gateway using global load balancing (at least 99.99% SLA) for a single entry point across clusters.',
+    sources: ['ha-gke-mc-gateway', 'ha-lb-sla'],
+  },
+  'v2.apigee-gateway-extproc': {
+    text: 'Connect the Apigee extension processor to your outbound Agent Gateway in the same region (not supported on client-to-agent gateways) for REST-to-MCP translation, token quotas, and SanitizeUserPrompt policies.',
+    sources: ['alt-gw-apigee-extproc', 'alt-gw-apigee-when', 'alt-gw-apigee-sanitize-prompt', 'alt-gw-apigee-token-quota'],
+  },
+  'v2.apigee-gateway-standalone': {
+    text: 'Deploy Apigee at the public or partner API boundary (at least 99.99% SLA in 2+ regions with a dual-region, multi-regional, or global Cloud KMS key; at least 99.9% otherwise) with SanitizeUserPrompt, SanitizeModelResponse, and LLMTokenQuota policies.',
+    sources: ['alt-gw-apigee-frontend-or-alb', 'alt-gw-apigee-when', 'alt-gw-apigee-sanitize-prompt', 'alt-gw-apigee-sanitize-response', 'alt-gw-apigee-token-quota', 'ha-apigee-sla'],
+  },
+  'v2.secret-manager': {
+    text: 'Store external API keys and credentials in Secret Manager (99.95% SLA) as global or regional secrets and grant your runtime service identity access.',
+    sources: ['alt-sec-secret-manager', 'ha-secret-sla'],
+  },
+  'v2.secret-manager-same-project': {
+    text: 'On Agent Runtime, secret_env can only reference secrets and versions managed in the same Google Cloud project as the deployed agent.',
+    sources: ['rt-secret-same-project'],
+  },
+  'v2.direct-armor-note': {
+    text: 'Call the regional Model Armor sanitizeUserPrompt and sanitizeModelResponse endpoints directly from your application (real-time streaming supports unlimited tokens; buffered streaming supports up to 10,000 tokens).',
+    sources: ['alt-arm-direct-streaming', 'alt-arm-direct-sanitize-prompt'],
+  },
+  'v2.otlp-telemetry': {
+    text: 'Instrument your agent with OpenTelemetry (OTLP) over gRPC or http/protobuf to the Telemetry API URL https://telemetry.googleapis.com so reasoning steps, prompts, and responses are captured in Cloud Trace and Cloud Logging. Set OTEL_EXPORTER_OTLP_ENDPOINT in Python (the -Dotel.exporter.otlp.endpoint example shown in otel.properties is Java/JVM properties syntax).',
+    sources: ['alt-obs-otlp-endpoint', 'alt-obs-otlp-url', 'alt-obs-frameworks-otel', 'alt-obs-langgraph-otel'],
+  },
+  'v2.genai-eval-prereq': {
+    text: 'Prerequisites: enable Cloud Trace and export OpenTelemetry prompt and response telemetry (for Agent Development Kit agents set OTEL_SEMCONV_STABILITY_OPT_IN="gen_ai_latest_experimental" and OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT="EVENT_ONLY"), and create at least one agent version in Agent Registry before running simulation.',
+    sources: ['eval-offline-needs-runtime-trace', 'eval-online-needs-trace', 'eval-telemetry-required', 'eval-adk-env', 'eval-sim-needs-version'],
+  },
+  'v2.genai-eval': {
+    text: 'Use the Vertex AI Gen AI evaluation service (client.evals) to evaluate generative AI models and arbitrary inference outputs with adaptive rubrics.',
+    sources: ['alt-eval-genai-client', 'eval-api'],
+  },
+  'v2.wif-external': {
+    text: 'Configure external Workload Identity Federation for AWS, Azure, Active Directory, GitHub/GitLab, OIDC/SAML 2.0 identity providers, or X.509 client certificates so workloads access Google Cloud without service account keys.',
+    sources: ['alt-id-wif-external'],
+  },
+  'access.global-mcp': {
+    text: "Google Cloud remote tool servers (Model Context Protocol, MCP) are registered only in the global location rather than a single region, so include destination.agent_registry.location == 'global' alongside '${REGION}' when allowing them.",
+    sources: ['reg-google-mcp-global', 'uap-cmd-expr-registry'],
+  },
+  'grant-data.cloudrun': {
+    text: 'Grant least-privilege IAM data roles (such as BigQuery or Vertex AI Search reader roles) to a dedicated custom Cloud Run service account rather than the Compute Engine default service account (which can hold Editor).',
+    sources: ['alt-id-run-service-identity', 'alt-id-run-avoid-default-sa', 'id-least-access'],
+  },
+  'grant-data.gke': {
+    text: 'Grant least-privilege IAM data roles to a dedicated Google Cloud service account (or Agent Identity via Workload Identity Federation for GKE) bound to the Pod Kubernetes Service Account.',
+    sources: ['alt-id-gke-wif', 'id-gke-annotation', 'id-least-access'],
+  },
+  'grant-data.other': {
+    text: 'Grant least-privilege IAM data roles to the federated Workload Identity Federation principal (or cross-cloud Agent Identity principal) so the external workload receives no static service account key.',
+    sources: ['alt-id-wif-external', 'id-cross-cloud', 'id-least-access'],
   },
 });
 
@@ -1255,6 +1555,9 @@ export const PLACEHOLDERS = Object.freeze({
   VPC_EGRESS_MODE: u('VPC_EGRESS_MODE'),
   TRUST_CONFIG_NAME: u('TRUST_CONFIG_NAME'),
   ADDITIONAL_ROOTS_OPTION: u('ADDITIONAL_ROOTS_OPTION'),
+  SECRET_ID: u('SECRET_ID'),
+  SECRET_VERSION_ID: u('SECRET_VERSION_ID'),
+  REQUEST_BODY: u('REQUEST_BODY'),
 });
 
 /** Names as shell variables, for commands and for files written by here-documents. */
@@ -1365,7 +1668,9 @@ function apisSpecs(plan) {
   if (door) specs.push(cmd('apis.gateway'));
   if (has(plan, 'registry') && !door) specs.push(cmd('apis.registry'));
   if (has(plan, 'access')) specs.push(cmd('apis.access'));
-  if (has(plan, 'armor')) specs.push(cmd('apis.armor'));
+  if (has(plan, 'armor') || (pillarActive(plan, 'guardrails') && pillarOpt(plan, 'guardrails') === 'guard-direct-armor')) {
+    specs.push(cmd('apis.armor'));
+  }
   if (has(plan, 'governance')) specs.push(cmd('apis.governance'));
   if (has(plan, 'telemetry')) specs.push(cmd('apis.telemetry'));
   if (has(plan, 'auth')) specs.push(note('apis.auth'));
@@ -1467,7 +1772,9 @@ function deploySpecs(plan) {
   const records = has(plan, 'telemetry') && framework === 'adk';
   /** @type {string[]} */
   const use = ['deploy.client'];
-  if (framework !== 'custom' && framework !== 'adk') use.push(`deploy.req-${framework}`);
+  if (framework === 'langchain' || framework === 'langgraph' || framework === 'ag2' || framework === 'llamaindex') {
+    use.push(`deploy.req-${framework}`);
+  }
   if (cmek) use.push('deploy.cmek-key');
   use.push('deploy.call');
   if (out && into) use.push('deploy.door-both');
@@ -1546,6 +1853,7 @@ function accessPolicySpecs(plan) {
   rules.push('access.rules-close');
   // The page's example names the region us-central1; the plan's region goes there.
   specs.push({ use: rules, local: { 'us-central1': k(region) } });
+  if (listed) specs.push(note('access.global-mcp'));
   if (!listed && plan.destinationCount > 0) specs.push(note('access.unlisted'));
   specs.push(cmd('access.create'), cmd('access.bind'));
   return specs;
@@ -1570,12 +1878,67 @@ function verifySpecs(plan) {
 }
 
 /**
+ * Specs for the 10 v2 alternative steps (work across all hosts).
+ * @param {StepId} id
+ * @param {Plan} plan
+ * @returns {Spec[]}
+ */
+function v2Specs(id, plan) {
+  switch (id) {
+    case 'cloudrun-deploy': {
+      /** @type {Spec[]} */
+      const specs = [note('cloudrun.sa')];
+      if (plan.multiRegionActive) {
+        specs.push({
+          use: ['cloudrun.multiregion'],
+          local: { REGIONS: k((n) => `${n.region},${plan.secondaryRegion ?? 'us-east1'}`) },
+        });
+      }
+      if (has(plan, 'gatewayOut')) specs.push(cmd('deploy.cloudrun'));
+      else if (has(plan, 'identity') || has(plan, 'registry') || pillarOpt(plan, 'catalog') === 'cat-registry-manual') {
+        specs.push(note('deploy.cloudrun-flags'));
+      }
+      if (!plan.multiRegionActive && !has(plan, 'gatewayOut')) specs.push(note('host.cloudrun'));
+      return specs;
+    }
+    case 'alb-armor-ingress':
+      return plan.inputs.host === 'cloudrun' && plan.multiRegionActive
+        ? [note('v2.alb-armor-ingress'), note('v2.alb-failover')]
+        : [note('v2.alb-armor-ingress')];
+    case 'swp-egress':
+      return [note('v2.swp-egress')];
+    case 'gke-ha-ingress':
+      return plan.multiRegionActive ? [note('v2.gke-ha-ingress'), note('v2.gke-mc-gateway')] : [note('v2.gke-ha-ingress')];
+    case 'apigee-gateway':
+      return [note(plan.apigeeExtProc ? 'v2.apigee-gateway-extproc' : 'v2.apigee-gateway-standalone')];
+    case 'secret-manager':
+      return plan.inputs.host === 'runtime' ? [note('v2.secret-manager'), note('v2.secret-manager-same-project'), cmd('secret.env')] : [note('v2.secret-manager')];
+    case 'direct-armor': {
+      /** @type {Spec[]} */
+      const specs = [];
+      if (!has(plan, 'armor')) specs.push(cmd('armor.endpoint'), cmd('armor.template'));
+      specs.push(cmd('direct-armor.prompt'), cmd('direct-armor.response'), note('v2.direct-armor-note'));
+      return specs;
+    }
+    case 'otlp-telemetry':
+      return [cmd('otlp.endpoint'), note('v2.otlp-telemetry')];
+    case 'genai-eval':
+      return [note('v2.genai-eval-prereq'), cmd('eval.run'), cmd('eval.score'), note('v2.genai-eval')];
+    case 'wif-external':
+      return [note('v2.wif-external')];
+    default:
+      throw new Error(`Unexpected v2 step id: ${id}`);
+  }
+}
+
+/**
  * The commands of a step for an agent on Agent Runtime.
  * @param {StepId} id
  * @param {Plan} plan
  * @returns {Spec[]}
  */
 function runtimeSpecs(id, plan) {
+  if (V2_STEP_IDS.includes(id)) return v2Specs(id, plan);
   switch (id) {
     case 'apis':
       return apisSpecs(plan);
@@ -1627,6 +1990,8 @@ function runtimeSpecs(id, plan) {
       return verifySpecs(plan);
     case 'enforce':
       return [cmd('enforce.check'), cmd('enforce.import')];
+    default:
+      return v2Specs(id, plan);
   }
 }
 
@@ -1638,13 +2003,19 @@ function runtimeSpecs(id, plan) {
  * @returns {Spec[]}
  */
 function otherHostSpecs(id, plan) {
+  if (V2_STEP_IDS.includes(id)) return v2Specs(id, plan);
   const { host } = plan.inputs;
   const door = has(plan, 'gatewayOut') || has(plan, 'gatewayIn');
-  const wantsLines = has(plan, 'identity') || has(plan, 'registry');
-  if (host === 'gke' && id === 'apis' && door) return [cmd('apis.gke')];
-  if (host === 'cloudrun' && id === 'deploy' && has(plan, 'gatewayOut')) return [cmd('deploy.cloudrun')];
-  if (host === 'cloudrun' && id === 'deploy' && wantsLines) return [note('deploy.cloudrun-flags'), note(`host.${host}`)];
+  const wantsLines = has(plan, 'identity') || has(plan, 'registry') || pillarOpt(plan, 'catalog') === 'cat-registry-manual';
+  const directArmor = pillarActive(plan, 'guardrails') && pillarOpt(plan, 'guardrails') === 'guard-direct-armor';
+  if (id === 'apis') {
+    const specs = [host === 'gke' && door ? cmd('apis.gke') : note(`host.${host}`)];
+    if (directArmor) specs.push(cmd('apis.armor'));
+    return specs;
+  }
   if (host === 'gke' && id === 'deploy' && wantsLines) return [note('deploy.gke-lines'), note(`host.${host}`)];
+  if (id === 'grant-data') return [note(`grant-data.${host === 'cloudrun' || host === 'gke' ? host : 'other'}`)];
+  if (id === 'register') return registerSpecs(plan);
   if (id === 'publish-ge') return publishSpecs(plan);
   return [note(`host.${host}`)];
 }
@@ -1776,7 +2147,8 @@ export function buildSteps(plan) {
       }
       return {
         id: entry.id,
-        parts: [...entry.parts],
+        parts: entry.parts.filter((part) => has(plan, part)),
+        pillars: [...entry.pillars],
         title: entry.title(plan),
         why: entry.why,
         scope: entry.scope,

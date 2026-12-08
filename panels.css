@@ -239,8 +239,16 @@
 #form-root .form {
   min-height: 0;
   overflow-y: auto;
+  overflow-x: hidden;
   overscroll-behavior: contain;
   padding: 0 var(--s-4) var(--s-3);
+}
+#form-root .field,
+#form-root .field-row,
+#form-root .select,
+#form-root .text-input {
+  max-width: 100%;
+  min-width: 0;
 }
 #form-root .group {
   padding: var(--s-3) 0 var(--s-2);
@@ -322,7 +330,7 @@
 }
 #inspector-root .insp-tabs {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: minmax(0, 0.85fr) minmax(0, 1.05fr) minmax(0, 1.25fr) minmax(0, 1.25fr) minmax(0, 0.95fr);
   gap: 2px;
   padding: 3px;
   border-radius: 999px;
@@ -332,18 +340,29 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 5px;
+  gap: 3px;
   height: 30px;
-  padding: 0 var(--s-2);
+  padding: 0 3px;
   border: 0;
   border-radius: 999px;
   background: none;
   color: var(--text-2);
   font: inherit;
-  font-size: var(--fs-2);
+  font-size: 12px;
   font-weight: 500;
+  white-space: nowrap;
   cursor: pointer;
   transition: background-color var(--dur) var(--ease), color var(--dur) var(--ease);
+}
+#inspector-root .tab-dot {
+  flex: none;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+#inspector-root .tab-dot[hidden] {
+  display: none;
 }
 #inspector-root .insp-tab:hover {
   color: var(--text);
@@ -356,13 +375,13 @@
 #inspector-root .tab-badge {
   display: inline-grid;
   place-items: center;
-  min-width: 17px;
-  height: 17px;
-  padding: 0 4px;
+  min-width: 15px;
+  height: 15px;
+  padding: 0 3px;
   border-radius: 999px;
   background: var(--warn);
   color: var(--surface);
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 500;
   line-height: 1;
 }
@@ -372,6 +391,7 @@
 #inspector-root .inspector-body {
   min-height: 0;
   overflow-y: auto;
+  overflow-x: hidden;
   overscroll-behavior: contain;
   padding: var(--s-3) var(--s-4) var(--s-4);
   font-size: var(--fs-2);
@@ -413,29 +433,111 @@
   margin: 0;
 }
 
-/* Plan: the six steps. */
-#inspector-root .chain {
+/* Plan: criticality & SLA posture + 8 pillars. */
+#inspector-root .posture-card {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  padding: var(--s-2) var(--s-3);
+  border: 1px solid var(--line);
+  border-radius: var(--r-2);
+  background: var(--surface-2);
+}
+#inspector-root .posture-card > * {
+  min-width: 0;
+}
+#inspector-root .posture-head {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+}
+#inspector-root .posture-crit {
+  font-size: var(--fs-3);
+  font-weight: 500;
+  line-height: 1.3;
+}
+#inspector-root .posture-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+#inspector-root .posture-topo,
+#inspector-root .posture-ha {
+  white-space: normal;
+  line-height: 1.35;
+  padding: 2px 8px;
+  max-width: 100%;
+}
+#inspector-root .posture-ha.is-customer-engineered {
+  background: var(--warn-bg);
+  color: var(--warn);
+}
+#inspector-root .posture-ha.is-native {
+  background: var(--ok-bg);
+  color: var(--ok);
+}
+#inspector-root .posture-pattern {
+  margin: 2px 0 0;
+  padding: 6px 8px;
+  border-radius: var(--r-1);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  color: var(--text);
+  font-size: var(--fs-1);
+  line-height: 1.4;
+}
+#inspector-root .posture-targets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px var(--s-3);
+  font-size: var(--fs-2);
+  font-weight: 500;
+}
+#inspector-root .posture-note,
+#inspector-root .posture-sla {
+  margin: 0;
+  color: var(--text-2);
+  font-size: var(--fs-1);
+}
+#inspector-root .posture-gap {
+  margin: 2px 0 0;
+  color: var(--warn);
+  font-size: var(--fs-1);
+  font-weight: 500;
+}
+#inspector-root .posture-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-2);
+  margin-top: 2px;
+  font-size: var(--fs-1);
+}
+#inspector-root .plan-pillars-title {
+  margin-top: var(--s-3);
+}
+#inspector-root .pillar-list {
   display: grid;
   gap: 2px;
-  margin: var(--s-2) calc(-1 * var(--s-2)) 0;
+  margin: var(--s-1) calc(-1 * var(--s-2)) 0;
   padding: 0;
   list-style: none;
 }
-#inspector-root .chain-item {
+#inspector-root .pillar-item {
   border-radius: var(--r-2);
   transition: background-color var(--dur) var(--ease);
 }
-#inspector-root .chain-item.is-open,
-#inspector-root .chain-item.is-lit {
+#inspector-root .pillar-item.is-lit {
   background: var(--surface-2);
 }
-#inspector-root .chain-step {
+#inspector-root .pillar-row {
   display: grid;
-  grid-template-columns: 22px minmax(0, 1fr) 18px;
-  gap: var(--s-2);
+  grid-template-columns: 14px minmax(0, 1fr) 16px;
   align-items: start;
+  gap: var(--s-2);
   width: 100%;
-  padding: 6px var(--s-2);
+  padding: 7px var(--s-2);
   border: 0;
   border-radius: var(--r-2);
   background: none;
@@ -444,66 +546,67 @@
   text-align: left;
   cursor: pointer;
 }
-#inspector-root .chain-step:hover {
+#inspector-root .pillar-row:hover {
   background: var(--surface-2);
 }
-#inspector-root .chain-step > .icon {
-  width: 18px;
-  height: 18px;
-  margin-top: 2px;
+#inspector-root .pillar-row > .mark {
+  margin-top: 4px;
+}
+#inspector-root .pillar-row > .icon {
+  width: 16px;
+  height: 16px;
+  margin-top: 3px;
   fill: var(--text-2);
-  transition: transform var(--dur) var(--ease);
+  transform: rotate(-90deg);
 }
-#inspector-root .chain-item.is-open .chain-step > .icon {
-  transform: rotate(180deg);
-}
-#inspector-root .chain-number {
+#inspector-root .pillar-main {
   display: grid;
-  place-items: center;
-  width: 22px;
-  height: 22px;
-  border-radius: 50%;
-  background: var(--surface-2);
-  border: 1px solid var(--line);
-  font-size: 11px;
-  font-weight: 500;
-}
-#inspector-root .chain-item.is-open .chain-number {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: var(--accent-ink);
-}
-#inspector-root .chain-text {
-  display: grid;
-  gap: 1px;
+  gap: 2px;
   min-width: 0;
 }
-#inspector-root .chain-result {
+#inspector-root .pillar-top {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+}
+#inspector-root .pillar-name {
   font-size: var(--fs-2);
   font-weight: 500;
-  line-height: 1.35;
+  margin-right: auto;
 }
-#inspector-root .chain-detail {
+#inspector-root .pillar-verdict.is-recommended,
+#inspector-root .explain-verdict.is-recommended {
+  background: var(--ok-bg);
+  color: var(--ok);
+}
+#inspector-root .pillar-verdict.is-deferred,
+#inspector-root .explain-verdict.is-deferred {
+  background: var(--surface-3);
   color: var(--text-2);
+}
+#inspector-root .pillar-stage.is-preview,
+#inspector-root .explain-stage.is-preview,
+#inspector-root .option-head .tag.is-preview {
+  background: var(--info-bg);
+  color: var(--info);
+}
+#inspector-root .pillar-stage.is-limited,
+#inspector-root .explain-stage.is-limited,
+#inspector-root .option-head .tag.is-limited {
+  background: var(--warn-bg);
+  color: var(--warn);
+}
+#inspector-root .pillar-choice {
   font-size: var(--fs-1);
-  line-height: 1.4;
+  color: var(--text);
 }
-#inspector-root .chain-parts {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--s-1);
-  padding: 0 var(--s-2) 5px 38px;
-  margin-top: -2px;
+#inspector-root .pillar-item.is-deferred .pillar-choice {
+  color: var(--text-2);
 }
-#inspector-root .chain-parts[hidden] {
-  display: none;
-}
-#inspector-root .chain-slot {
-  padding: 0 var(--s-2) var(--s-2) 38px;
-}
-#inspector-root .chain-open {
-  display: grid;
-  gap: var(--s-1);
+#inspector-root .pillar-runner {
+  font-size: 11.5px;
+  color: var(--text-2);
 }
 #inspector-root .inline-inputs {
   display: grid;
@@ -805,6 +908,277 @@
   margin-left: 4px;
 }
 
+/* Explain: ranked options, resilience box, and Why/When/When-Not. */
+#inspector-root .explain-sla {
+  color: var(--text-2);
+  font-size: var(--fs-1);
+  font-weight: 500;
+}
+#inspector-root .explain-defer {
+  padding: var(--s-2) var(--s-3);
+  border-radius: var(--r-1);
+  background: var(--surface-2);
+  color: var(--text-2);
+  font-size: var(--fs-1);
+}
+#inspector-root .explain-resilience {
+  display: grid;
+  gap: 3px;
+  padding: var(--s-2) var(--s-3);
+  border: 1px solid var(--line);
+  border-radius: var(--r-1);
+  background: var(--surface-2);
+  font-size: var(--fs-1);
+}
+#inspector-root .explain-resilience p {
+  margin: 0;
+}
+#inspector-root .res-note {
+  color: var(--text-2);
+}
+#inspector-root .res-gap {
+  color: var(--warn);
+  font-weight: 500;
+}
+#inspector-root .res-pattern {
+  color: var(--text);
+  line-height: 1.45;
+}
+#inspector-root .explain-options-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-2);
+  margin-top: var(--s-1);
+}
+#inspector-root .option-list {
+  display: grid;
+  gap: var(--s-2);
+  padding: 0;
+  list-style: none;
+}
+#inspector-root .option-card {
+  display: grid;
+  gap: 4px;
+  padding: var(--s-2) var(--s-3);
+  border: 1px solid var(--line);
+  border-radius: var(--r-2);
+  background: var(--surface);
+}
+#inspector-root .option-card.is-selected {
+  border: 2px solid var(--accent);
+  background: var(--surface-2);
+  box-shadow: none;
+  outline: none;
+}
+#inspector-root .option-card.is-unavailable {
+  opacity: 0.72;
+}
+#inspector-root .option-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+}
+#inspector-root .option-rank {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--accent);
+}
+#inspector-root .option-rank.is-rank-2,
+#inspector-root .option-rank.is-rank-3 {
+  color: var(--text-2);
+}
+#inspector-root .option-name {
+  font-size: var(--fs-2);
+  font-weight: 500;
+}
+#inspector-root .option-summary,
+#inspector-root .option-sla,
+#inspector-root .option-blocked {
+  margin: 0;
+  font-size: var(--fs-1);
+}
+#inspector-root .option-summary,
+#inspector-root .option-sla {
+  color: var(--text-2);
+}
+#inspector-root .option-blocked {
+  color: var(--error);
+  font-weight: 500;
+}
+#inspector-root .option-points {
+  display: grid;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 11.5px;
+  color: var(--text-2);
+}
+#inspector-root .option-points.is-pros li {
+  color: var(--ok);
+}
+#inspector-root .option-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-2);
+  margin-top: 2px;
+}
+#inspector-root .option-pick {
+  height: 26px;
+  padding: 0 10px;
+  font-size: 11.5px;
+}
+#inspector-root .tag.is-active-choice {
+  background: var(--accent-bg);
+  color: var(--accent-bg-ink);
+}
+#inspector-root .explain-defer-action {
+  display: flex;
+}
+#inspector-root .explain-guide {
+  display: grid;
+  gap: 4px;
+  margin-top: var(--s-1);
+}
+#inspector-root .explain-guide .section-label {
+  margin-top: 4px;
+}
+#inspector-root .guide-text {
+  margin: 0;
+  color: var(--text);
+  font-size: var(--fs-1);
+}
+#inspector-root .explain-have-slot {
+  display: grid;
+  gap: 4px;
+}
+#inspector-root :is(.explain-resilience, .option-list, .explain-guide, .explain-defer-action, .explain-have-slot, .explain-options-head)[hidden] {
+  display: none;
+}
+
+/* Compare: Pin Baseline & What-If delta. */
+#inspector-root .compare-unpinned,
+#inspector-root .compare-pinned-bar,
+#inspector-root .compare-delta {
+  display: grid;
+  gap: var(--s-2);
+}
+#inspector-root .compare-unpinned[hidden],
+#inspector-root .compare-pinned-bar[hidden],
+#inspector-root .compare-delta[hidden] {
+  display: none;
+}
+#inspector-root .compare-pinned-bar {
+  padding: var(--s-2) var(--s-3);
+  border: 1px solid var(--accent);
+  border-radius: var(--r-2);
+  background: var(--accent-bg);
+  color: var(--accent-bg-ink);
+}
+#inspector-root .compare-pinned-note {
+  margin: 0;
+  font-size: var(--fs-1);
+  font-weight: 500;
+}
+#inspector-root .compare-pinned-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-2);
+}
+#inspector-root .compare-whatif-head {
+  margin-top: var(--s-3);
+}
+#inspector-root .whatif-list {
+  display: grid;
+  gap: 6px;
+  margin: var(--s-1) 0 0;
+  padding: 0;
+  list-style: none;
+}
+#inspector-root .whatif-card {
+  display: grid;
+  gap: 2px;
+  width: 100%;
+  padding: var(--s-2) var(--s-3);
+  border: 1px solid var(--line);
+  border-radius: var(--r-2);
+  background: var(--surface);
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color var(--dur) var(--ease), border-color var(--dur) var(--ease);
+}
+#inspector-root .whatif-card:hover:not(:disabled) {
+  background: var(--surface-2);
+  border-color: var(--line-strong);
+}
+#inspector-root .whatif-card.is-active {
+  opacity: 0.62;
+  cursor: default;
+  background: var(--surface-2);
+}
+#inspector-root .whatif-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-2);
+}
+#inspector-root .whatif-active-tag {
+  background: var(--accent-bg);
+  color: var(--accent-bg-ink);
+}
+#inspector-root .delta-row.is-removed {
+  color: var(--text-2);
+}
+#inspector-root .whatif-label {
+  font-size: var(--fs-2);
+  font-weight: 500;
+  color: var(--accent);
+}
+#inspector-root .whatif-about {
+  font-size: var(--fs-1);
+  color: var(--text-2);
+}
+#inspector-root .compare-delta {
+  margin-top: var(--s-2);
+}
+#inspector-root .delta-list,
+#inspector-root .delta-pillars {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+#inspector-root .delta-row,
+#inspector-root .delta-steps {
+  margin: 0;
+  font-size: var(--fs-1);
+}
+#inspector-root .delta-row.is-resolved {
+  color: var(--ok);
+}
+#inspector-root .delta-pillar {
+  padding: var(--s-2);
+  border: 1px solid var(--line);
+  border-radius: var(--r-1);
+  background: var(--surface-2);
+}
+#inspector-root .delta-shift {
+  margin: 2px 0 0;
+  font-size: var(--fs-1);
+  font-weight: 500;
+}
+#inspector-root .delta-reason {
+  margin: 2px 0 0;
+  color: var(--text-2);
+  font-size: 11.5px;
+}
+
 /* Checks. */
 #inspector-root .check-group + .check-group {
   margin-top: var(--s-4);
@@ -1028,7 +1402,48 @@
   background: var(--info-bg);
   font-size: var(--fs-2);
 }
+#commands-dialog .commands-checks-wrap {
+  border-radius: var(--r-1);
+  background: var(--warn-bg);
+  padding: 6px 10px;
+}
+#commands-dialog .commands-checks-wrap.is-error {
+  background: var(--error-bg);
+}
+#commands-dialog .commands-checks-summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  list-style: none;
+  font-size: var(--fs-2);
+  font-weight: 500;
+  color: var(--warn);
+}
+#commands-dialog .commands-checks-wrap.is-error .commands-checks-summary {
+  color: var(--error);
+}
+#commands-dialog .commands-checks-summary::-webkit-details-marker {
+  display: none;
+}
+#commands-dialog .commands-checks-summary > .icon {
+  width: 16px;
+  height: 16px;
+  fill: currentColor;
+  flex: none;
+}
+#commands-dialog .commands-checks-text {
+  margin-right: auto;
+}
+#commands-dialog .commands-checks-action {
+  font-size: var(--fs-1);
+  color: var(--accent);
+}
+#commands-dialog .commands-checks-wrap[open] .commands-checks-summary > .icon:last-child {
+  transform: rotate(180deg);
+}
 #commands-dialog .commands-checks {
+  margin-top: var(--s-2);
   max-height: 168px;
   overflow-y: auto;
 }
@@ -1293,7 +1708,8 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  #inspector-root .chain-item,
+  #inspector-root .pillar-item,
+  #inspector-root .whatif-card,
   #inspector-root .step,
   #inspector-root .insp-tab {
     transition: none;
@@ -1304,31 +1720,20 @@
 #inspector-root .inline-inputs .field-help {
   display: none;
 }
-#inspector-root .explain-inputs[open] > summary {
-  margin-bottom: 2px;
-}
-#inspector-root .explain-works + .explain-works::before {
-  content: '';
-}
-
-/* The card for one stop has to fit the pane at 1280x720 (SPEC 8.2): the Plan tab is the way back. */
-#inspector-root .explain-back {
-  display: none;
-}
 #inspector-root .inspector-body {
   padding-top: var(--s-2);
   padding-bottom: var(--s-3);
 }
 #inspector-root .explain-card {
-  gap: 4px;
+  gap: 6px;
 }
 #inspector-root .explain-card > .section-label {
-  margin-top: 4px;
+  margin-top: 6px;
 }
 #inspector-root .explain-foot {
-  margin-top: 4px;
-  padding-top: 6px;
-  gap: 0;
+  margin-top: var(--s-2);
+  padding-top: var(--s-2);
+  gap: 2px;
 }
 #inspector-root .override {
   padding-top: 6px;

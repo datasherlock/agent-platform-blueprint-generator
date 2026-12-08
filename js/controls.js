@@ -6,6 +6,7 @@
 import { h, icon } from './dom.js';
 import { HAVE_PARTS, coerce } from './fields.js';
 import { PART_NAMES } from './names.js';
+import { blankBadges } from './pillars.js';
 
 /**
  * @typedef {import('./types.js').Actions} Actions
@@ -15,6 +16,7 @@ import { PART_NAMES } from './names.js';
  * @typedef {import('./types.js').Model} Model
  * @typedef {import('./types.js').View} View
  * @typedef {{ value: string, label: string }} Option
+ * @typedef {{ tag: string, tone: 'accent' | 'warn' | 'muted', note?: string }} ChoiceBadge
  */
 
 let nextId = 0;
@@ -25,45 +27,64 @@ const uid = (prefix) => `${prefix}-${++nextId}`;
  * A row of mutually exclusive choices. Arrow keys move the choice, as in a radio group.
  * @param {Option[]} options
  * @param {(value: string) => void} onPick
- * @returns {{ el: HTMLElement, set: (value: string) => void }}
+ * @returns {{ el: HTMLElement, set: (value: string, badges?: Record<string, ChoiceBadge>) => void }}
  */
 export function segmented(options, onPick) {
   const el = h('div', { class: 'seg', role: 'radiogroup' });
-  const buttons = options.map((option, index) =>
-    h('button', {
-      type: 'button',
-      role: 'radio',
-      class: 'seg-option',
-      text: option.label,
-      'aria-checked': 'false',
-      tabindex: '-1',
-      dataset: { value: option.value },
-      onclick: () => onPick(option.value),
-      onkeydown: (/** @type {KeyboardEvent} */ event) => {
-        const forward = event.key === 'ArrowRight' || event.key === 'ArrowDown';
-        const back = event.key === 'ArrowLeft' || event.key === 'ArrowUp';
-        if (!forward && !back) return;
-        event.preventDefault();
-        const target = options[(index + (forward ? 1 : -1) + options.length) % options.length];
-        if (!target) return;
-        onPick(target.value);
-        buttons.find((button) => button.dataset.value === target.value)?.focus();
-      },
-    }),
-  );
-  el.append(...buttons);
+  const buttons = options.map((option, index) => {
+    const label = h('span', { text: option.label });
+    const badge = h('span', { class: 'choice-badge', hidden: true });
+    return {
+      option,
+      badge,
+      btn: h(
+        'button',
+        {
+          type: 'button',
+          role: 'radio',
+          class: 'seg-option',
+          'aria-checked': 'false',
+          tabindex: '-1',
+          dataset: { value: option.value },
+          onclick: () => onPick(option.value),
+          onkeydown: (/** @type {KeyboardEvent} */ event) => {
+            const forward = event.key === 'ArrowRight' || event.key === 'ArrowDown';
+            const back = event.key === 'ArrowLeft' || event.key === 'ArrowUp';
+            if (!forward && !back) return;
+            event.preventDefault();
+            const target = options[(index + (forward ? 1 : -1) + options.length) % options.length];
+            if (!target) return;
+            onPick(target.value);
+            buttons.find((item) => item.option.value === target.value)?.btn.focus();
+          },
+        },
+        h('span', { class: 'seg-label-wrap' }, label, badge),
+      ),
+    };
+  });
+  el.append(...buttons.map((item) => item.btn));
   return {
     el,
-    set(value) {
+    set(value, badges = {}) {
       let any = false;
-      for (const button of buttons) {
-        const active = button.dataset.value === value;
+      for (const item of buttons) {
+        const active = item.option.value === value;
         any ||= active;
-        button.setAttribute('aria-checked', String(active));
-        button.tabIndex = active ? 0 : -1;
+        item.btn.setAttribute('aria-checked', String(active));
+        item.btn.tabIndex = active ? 0 : -1;
+        const info = badges[item.option.value];
+        if (info) {
+          item.badge.textContent = info.tag;
+          item.badge.className = `choice-badge is-${info.tone}`;
+          item.badge.hidden = false;
+          item.btn.title = info.note ?? info.tag;
+        } else {
+          item.badge.hidden = true;
+          item.btn.removeAttribute('title');
+        }
       }
       // With no match the group must still be reachable by Tab.
-      if (!any && buttons[0]) buttons[0].tabIndex = 0;
+      if (!any && buttons[0]) buttons[0].btn.tabIndex = 0;
     },
   };
 }
@@ -176,9 +197,10 @@ export function fieldView(field, actions) {
 
   /** @type {HTMLElement} */
   let control;
-  /** @type {(inputs: Inputs) => void} */
+  /** @type {(inputs: Inputs, badges: Record<string, ChoiceBadge>) => void} */
   let sync;
   let wide = false;
+  const noteEl = h('p', { class: 'blank-note', hidden: true });
 
   if (field.type === 'boolean') {
     const button = h(
@@ -282,7 +304,7 @@ export function fieldView(field, actions) {
       seg.el.setAttribute('aria-labelledby', labelId);
       seg.el.setAttribute('aria-describedby', helpId);
       control = seg.el;
-      sync = (inputs) => seg.set(String(inputs[key]));
+      sync = (inputs, badges) => seg.set(String(inputs[key]), badges);
     } else if (options.length <= 8) {
       // Long labels: a list, one choice to a line, so every word can be read.
       wide = true;
@@ -291,16 +313,22 @@ export function fieldView(field, actions) {
       list.el.setAttribute('aria-labelledby', labelId);
       list.el.setAttribute('aria-describedby', helpId);
       control = list.el;
-      sync = (inputs) => list.set(String(inputs[key]));
+      sync = (inputs, badges) => list.set(String(inputs[key]), badges);
     } else {
+      const optionEls = options.map((option) => h('option', { value: option.value, text: option.label }));
       const select = h(
         'select',
         { class: 'select', id, 'aria-labelledby': labelId, 'aria-describedby': helpId },
-        ...options.map((option) => h('option', { value: option.value, text: option.label })),
+        ...optionEls,
       );
       select.addEventListener('change', () => commit(coerce(field, select.value) ?? select.value));
       control = select;
-      sync = (inputs) => {
+      sync = (inputs, badges) => {
+        for (const optEl of optionEls) {
+          const base = options.find((o) => o.value === optEl.value)?.label ?? optEl.value;
+          const b = badges[optEl.value];
+          optEl.textContent = b ? `${base} (${b.tag})` : base;
+        }
         select.value = String(inputs[key]);
       };
     }
@@ -311,12 +339,22 @@ export function fieldView(field, actions) {
     { class: `field field-${field.type}${wide ? ' is-wide' : ''}`, dataset: { field: key } },
     h('div', { class: 'field-row' }, label, wide ? null : control),
     wide ? control : null,
+    noteEl,
     help,
   );
   return {
     el,
     update(model) {
-      sync(model.now.inputs);
+      const badges = blankBadges(model.now.inputs)[key] ?? {};
+      sync(model.now.inputs, badges);
+      const selectedVal = String(model.now.inputs[key]);
+      const activeBadge = badges[selectedVal];
+      if (activeBadge?.note) {
+        noteEl.textContent = `${activeBadge.tag}: ${activeBadge.note}`;
+        noteEl.hidden = false;
+      } else {
+        noteEl.hidden = true;
+      }
     },
   };
 }

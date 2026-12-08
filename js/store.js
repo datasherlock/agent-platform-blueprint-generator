@@ -21,6 +21,12 @@ import { DEFAULT_INPUTS, FIELDS, coerce, sanitize } from './fields.js';
 /** Changes to the same field inside this window count as one undo step. */
 export const MERGE_WINDOW_MS = 900;
 
+/** Maps legacy v1 `env` hash values (`e=...`) to v2 criticality tiers. */
+const LEGACY_ENV = /** @type {const} */ ({
+  trying: 'tier3',
+  production: 'tier2',
+});
+
 /**
  * One value as text, so two values of any input type can be compared and written to a link.
  * @param {unknown} value
@@ -164,7 +170,7 @@ function readValue(field, text) {
   // A set of parts travels as names joined with dots; sanitize keeps the ones it knows.
   if (field.type === 'parts') return text === '' ? [] : text.split('.');
   if (field.type === 'integer') {
-    // In a share link, an out-of-range or non-integer number is invalid and falls back to the default (SPEC 14).
+    // In a share link, an out-of-range or non-integer number is invalid and falls back to the default.
     if (!/^\d+$/.test(text.trim())) return undefined;
     const n = Number(text);
     if (n < (field.min ?? 0) || n > (field.max ?? Infinity)) return undefined;
@@ -174,7 +180,8 @@ function readValue(field, text) {
 }
 
 /**
- * Reads a share link. Unknown names are ignored and invalid values fall back to the defaults, without an error.
+ * Reads a share link. Unknown names (including legacy v1 `#o.<part>`) are ignored and invalid values
+ * fall back to the defaults, without an error. Legacy `#e=trying|production` maps to `criticality`.
  * @param {string} text  what encodeInputs produced, with or without a leading '#'
  * @returns {Inputs}
  */
@@ -183,6 +190,10 @@ export function decodeInputs(text) {
   const raw = {};
   try {
     const params = new URLSearchParams(String(text).replace(/^#/, ''));
+    const legacyEnv = params.get('e');
+    if (legacyEnv === 'trying' || legacyEnv === 'production') {
+      raw.criticality = LEGACY_ENV[legacyEnv];
+    }
     for (const field of FIELDS) {
       const stated = params.get(field.code);
       if (stated === null) continue;

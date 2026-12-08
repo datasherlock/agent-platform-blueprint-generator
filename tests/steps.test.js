@@ -3,9 +3,22 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { FACTS } from '../js/facts.js';
-import { DEFAULT_INPUTS, PART_IDS, REGIONS } from '../js/fields.js';
+import { DEFAULT_INPUTS, OVERRIDE_PILLARS, PART_IDS, REGIONS } from '../js/fields.js';
 import { plan as makePlan } from '../js/engine.js';
-import { buildSteps, orderSteps, substitute, templateIdsFor, CATALOGUE, NOTES, PLACEHOLDERS, SHELL_NAMES, TEMPLATES, TERRAFORM } from '../js/steps.js';
+import {
+  buildSteps,
+  orderSteps,
+  substitute,
+  templateIdsFor,
+  CATALOGUE,
+  NOTES,
+  PLACEHOLDERS,
+  SHELL_NAMES,
+  STEP_IDS,
+  TEMPLATES,
+  TERRAFORM,
+  V2_STEP_IDS,
+} from '../js/steps.js';
 
 /**
  * @typedef {import('../js/types.js').Inputs} Inputs
@@ -29,67 +42,77 @@ function stepOf(steps, id) {
 /** @param {string} text */
 const collapse = (text) => text.replace(/\s+/g, ' ').trim();
 
-/** Everything switched on: all nine parts, both doors, network, Gemini Enterprise. @type {Partial<Inputs>} */
+/** Everything switched on for Agent Runtime: all nine parts, both doors, network, governance, Gemini Enterprise. @type {Partial<Inputs>} */
 const EVERYTHING = {
+  criticality: 'tier2',
   callers: 'app',
   sensitivity: 'regulated',
   untrusted: true,
   actions: 'write',
+  enableGovernance: true,
   creds: 'own',
   model: 'external',
   otherAgents: 1,
   apis: 2,
   privateDest: true,
   cmek: true,
-  ov_governance: 'on',
-  ov_gatewayIn: 'on',
 };
 
-/** A sweep of inputs wide enough to reach every step and every host. @returns {Partial<Inputs>[]} */
+/** A sweep of inputs wide enough to reach all 30 steps, all hosts, and all frameworks. @returns {Partial<Inputs>[]} */
 function sweep() {
   /** @type {Partial<Inputs>[]} */
   const out = [{}, EVERYTHING, { ...EVERYTHING, callers: 'ge' }, { ...EVERYTHING, creds: 'user' }];
   for (const host of /** @type {const} */ (['runtime', 'cloudrun', 'gke', 'other'])) {
-    for (const framework of /** @type {const} */ (['adk', 'langgraph', 'langchain', 'llamaindex', 'ag2', 'custom'])) {
+    for (const framework of /** @type {const} */ (['adk', 'langgraph', 'langchain', 'crewai', 'llamaindex', 'ag2', 'custom'])) {
       out.push({ host, framework });
       out.push({ ...EVERYTHING, host, framework });
-      out.push({ host, framework, env: 'trying', mcpServers: 0, googleData: false });
-      out.push({ ...EVERYTHING, host, framework, callers: 'ge', have: ['gatewayIn', 'gatewayOut', 'armor', 'governance'] });
+      out.push({ host, framework, criticality: 'tier3', mcpServers: 0, googleData: false });
+      out.push({ ...EVERYTHING, host, framework, criticality: 'tier1', callers: 'ge', have: ['gatewayIn', 'gatewayOut', 'armor', 'governance'] });
     }
   }
-  for (const part of ['identity', 'gatewayIn', 'gatewayOut', 'registry', 'armor', 'governance', 'auth', 'telemetry']) {
-    out.push({ [`ov_${part}`]: 'on' });
-    out.push({ ...EVERYTHING, [`ov_${part}`]: 'off' });
+  for (const pillar of OVERRIDE_PILLARS) {
+    for (const choice of /** @type {const} */ (['opt1', 'opt2', 'opt3', 'defer'])) {
+      out.push({ [`ov_${pillar}`]: choice });
+      out.push({ ...EVERYTHING, [`ov_${pillar}`]: choice });
+    }
   }
+  out.push({ host: 'cloudrun', ov_gateway: 'opt3', allowPreview: true });
+  out.push({ host: 'gke', ov_gateway: 'opt3', allowPreview: true });
   for (const region of REGIONS) out.push({ ...EVERYTHING, region });
   return out;
 }
 
-test('the default plan has the ten steps of SPEC 10.1, in order', () => {
+test('the default v2 plan has the 10 v1 Runtime steps, front-door screening steps, and genai-eval in catalogue order', () => {
   assert.deepEqual(ids(stepsFor()), [
     'apis',
     'roles',
+    'armor-template',
     'gateway-out',
+    'gateway-in',
+    'armor-attach',
     'agent-roles',
     'deploy',
     'register',
     'access-policy',
     'grant-data',
+    'genai-eval',
     'verify',
     'enforce',
   ]);
 });
 
-test('with everything switched on, all catalogue steps appear in catalogue order', () => {
-  const got = [...new Set([...ids(stepsFor({ ...EVERYTHING, callers: 'ge' })), ...ids(stepsFor({ ...EVERYTHING, framework: 'langgraph' }))])];
-  assert.equal(got.length, CATALOGUE.length, 'the two plans together reach every catalogue step');
+test('all 30 catalogue steps are reachable across the sweep and always appear in catalogue order', () => {
+  const reached = new Set();
+  const catalogue = CATALOGUE.map((entry) => entry.id);
   for (const patch of sweep()) {
     const order = ids(stepsFor(patch));
-    const catalogue = CATALOGUE.map((entry) => entry.id);
+    for (const id of order) reached.add(id);
     assert.deepEqual(order, catalogue.filter((id) => order.includes(id)));
   }
-  for (const id of ['network', 'armor-template', 'gateway-out', 'armor-attach', 'auth-provider', 'telemetry', 'auth-binding', 'governance-engine', 'governance-policy', 'publish-ge']) {
-    assert.ok(got.includes(/** @type {StepId} */ (id)), `${id} present`);
+  assert.equal(STEP_IDS.length, 30);
+  assert.equal(V2_STEP_IDS.length, 10);
+  for (const id of STEP_IDS) {
+    assert.ok(reached.has(id), `step ${id} is reachable`);
   }
 });
 
@@ -160,10 +183,11 @@ test('`fixedAtCreate` marks deploy, network, gateway-out and armor-template', ()
   assert.deepEqual(fixed, ['network', 'armor-template', 'gateway-out', 'deploy']);
 });
 
-test('every step has a title, a reason, commands with sources and a page link', () => {
+test('every step has a title, a reason, pillars, commands with sources and a page link', () => {
   for (const patch of sweep()) {
     for (const step of stepsFor(patch)) {
       assert.ok(step.title.length > 0 && step.why.length > 0, step.id);
+      assert.ok(Array.isArray(step.pillars) && step.pillars.length > 0, `${step.id} lists pillars`);
       assert.ok(step.commands.length > 0, `${step.id} has commands`);
       assert.ok(step.sources.length > 0, `${step.id} has sources`);
       for (const id of step.sources) assert.ok(FACTS[id], `${step.id} cites a known fact: ${id}`);
@@ -209,6 +233,12 @@ test('every template is used by some plan, and every step with templates is a ca
   for (const patch of sweep()) {
     for (const id of templateIdsFor(makePlan({ ...DEFAULT_INPUTS, ...patch }))) used.add(id);
   }
+  const ingressOnly = makePlan(DEFAULT_INPUTS);
+  ingressOnly.decisions = {
+    ...ingressOnly.decisions,
+    gatewayOut: { ...ingressOnly.decisions.gatewayOut, included: false },
+  };
+  for (const id of templateIdsFor(ingressOnly)) used.add(id);
   const unused = TEMPLATES.filter((template) => !used.has(template.id)).map((template) => template.id);
   assert.deepEqual(unused, []);
 });
@@ -225,7 +255,7 @@ test('every note cites facts, and names no role, flag or service its facts do no
       .join(' ');
     const names = entry.text.match(/roles\/[A-Za-z.]+|--[a-z][a-z-]+(?:=[A-Za-z_-]+)?|[a-z]+\.googleapis\.com(?:\/[A-Za-z]+)?|constraints\/[A-Za-z.]+|[a-z.]+\.io\/[a-z-]+: "?[A-Za-z-]+"?|enable_tracing=True/g) ?? [];
     for (const name of names) assert.ok(evidence.includes(name), `${id}: "${name}" is in a cited fact`);
-    assert.ok(!/\bmust\b|\brequires?\b|Gemini platform/.test(entry.text), `${id} keeps to the copy rules`);
+    assert.ok(!/\bmust\b|\brequires?\b|Gemini platform|—/.test(entry.text), `${id} keeps to the copy rules`);
   }
 });
 
@@ -252,7 +282,6 @@ test('the access-policy rules file always contains the platform-host rule', () =
     }
     for (const fact of ['gw-cmd-allowlist-1', 'gw-cmd-allowlist-2', 'gw-cmd-allowlist-3']) assert.ok(file.sources.includes(fact));
     assert.ok(step.sources.includes('gw-llm-access'));
-    // The file is valid JSON once the placeholders are plain text.
     const rules = JSON.parse(file.code);
     assert.ok(Array.isArray(rules) && rules.length >= 1);
     for (const rule of rules) {
@@ -329,29 +358,43 @@ test('register: one block per kind of destination, numbered 1, with the repeat l
   assert.equal(stepOf(stepsFor({ mcpServers: 1 }), 'register').title, 'List the 1 destination');
 });
 
-test('deploy title follows identity and doors', () => {
-  assert.equal(stepOf(stepsFor(), 'deploy').title, 'Create the agent with its own identity, behind its door');
+test('deploy title follows identity and gateways', () => {
+  assert.equal(stepOf(stepsFor({ callers: 'jobs' }), 'deploy').title, 'Create the agent with its own identity, behind its gateway');
   const both = stepOf(stepsFor(EVERYTHING), 'deploy');
-  assert.equal(both.title, 'Create the agent with its own identity, behind its doors');
+  assert.equal(both.title, 'Create the agent with its own identity, behind its gateways');
   assert.ok(both.commands[0]?.sources.includes('gw-cmd-deploy-egress'));
   assert.ok(both.commands[0]?.sources.includes('gw-cmd-deploy-ingress'));
-  assert.equal(stepOf(stepsFor({ env: 'trying', mcpServers: 0 }), 'deploy').title, 'Create the agent');
+  assert.equal(stepOf(stepsFor({ criticality: 'tier3', mcpServers: 0, ov_identity: 'defer' }), 'deploy').title, 'Create the agent');
 });
 
-test('other hosts: steps are complete, commands are links except the few the facts have (SPEC 10.4)', () => {
-  for (const host of /** @type {const} */ (['cloudrun', 'gke', 'other'])) {
-    const steps = stepsFor({ ...EVERYTHING, host });
-    for (const step of steps) {
-      for (const command of step.commands) {
-        if (command.tool === 'none') continue;
-        const allowed = (host === 'cloudrun' && step.id === 'deploy') || (host === 'gke' && step.id === 'apis');
-        assert.ok(allowed, `${host}/${step.id} has a command only where the facts give one`);
-      }
-      assert.deepEqual(step.terraform, []);
-    }
-  }
-  const run = stepOf(stepsFor({ host: 'cloudrun', allowPreview: true, ov_gatewayOut: 'on' }), 'deploy');
-  if (run.commands[0]?.tool === 'gcloud') assert.ok(run.commands[0].code.includes('--identity-type=agent-identity'));
+test('v2 alternative steps fire for Cloud Run, GKE, Outside GCP, non-ADK, and Secret Manager', () => {
+  const crMulti = stepsFor({ host: 'cloudrun', criticality: 'tier1', creds: 'own' });
+  assert.ok(ids(crMulti).includes('cloudrun-deploy'));
+  assert.ok(ids(crMulti).includes('alb-armor-ingress'));
+  assert.ok(ids(crMulti).includes('swp-egress'));
+  assert.ok(ids(crMulti).includes('secret-manager'));
+  assert.ok(ids(crMulti).includes('direct-armor'));
+  assert.ok(ids(crMulti).includes('otlp-telemetry'));
+  assert.ok(ids(crMulti).includes('genai-eval'));
+  assert.ok(stepOf(crMulti, 'cloudrun-deploy').commands.some((c) => c.tool === 'gcloud' && c.code.includes('--regions=${REGION},')));
+  const directArmor = stepOf(crMulti, 'direct-armor');
+  assert.ok(directArmor.commands.some((c) => c.tool === 'rest' && c.code.includes(':sanitizeUserPrompt') && c.code.includes('"<REQUEST_BODY>"') && !c.code.includes('<<REQUEST_BODY>>')));
+  assert.ok(stepOf(crMulti, 'register').commands.some((c) => c.tool === 'gcloud' && c.code.includes('agent-registry services create')));
+  assert.ok(stepOf(crMulti, 'otlp-telemetry').commands.some((c) => c.file === 'otel.properties' && c.code.includes('https://telemetry.googleapis.com')));
+
+  const gke = stepsFor({ host: 'gke', criticality: 'tier1' });
+  assert.ok(ids(gke).includes('gke-ha-ingress'));
+  assert.ok(stepOf(gke, 'gke-ha-ingress').sources.includes('ha-gke-mc-gateway'));
+  assert.ok(stepOf(gke, 'register').commands.some((c) => c.tool === 'gcloud' && c.code.includes('agent-registry services create')));
+
+  const ext = stepsFor({ host: 'other', creds: 'own' });
+  assert.ok(ids(ext).includes('wif-external'));
+  assert.ok(ids(ext).includes('apigee-gateway'));
+  assert.ok(stepOf(ext, 'register').commands.some((c) => c.tool === 'gcloud' && c.code.includes('agent-registry services create')));
+
+  const nonAdkRuntime = stepsFor({ host: 'runtime', framework: 'langgraph', creds: 'own' });
+  assert.ok(ids(nonAdkRuntime).includes('secret-manager'));
+  assert.ok(stepOf(nonAdkRuntime, 'secret-manager').commands.some((c) => c.tool === 'python' && c.code.includes('CLOUD_SQL_CREDENTIALS_SECRET')));
 });
 
 test('publish-ge: the registration call for ADK on Agent Runtime, a link for anything else', () => {
@@ -368,6 +411,35 @@ test('telemetry step appears only when the agent has to be set up to send record
   assert.equal(stepOf(stepsFor({ framework: 'langchain' }), 'telemetry').commands[0]?.tool, 'python');
   assert.ok(stepOf(stepsFor({ framework: 'langgraph' }), 'telemetry').commands[0]?.code.includes('enable_tracing=True'));
   assert.ok(ids(stepsFor({ framework: 'custom' })).includes('telemetry'));
-  assert.ok(!ids(stepsFor({ framework: 'langgraph', ov_telemetry: 'off' })).includes('telemetry'));
+  assert.ok(!ids(stepsFor({ framework: 'langgraph', ov_observe: 'defer' })).includes('telemetry'));
   assert.equal(PART_IDS.length, 9);
+});
+
+test('polish pass: direct Armor API, global MCP note, non-Runtime grant-data IAM, OTLP Python label, eval/secret prerequisites, gateway titles', () => {
+  const direct = stepsFor({ region: 'europe-west4', sensitivity: 'regulated', ov_guardrails: 'opt2' });
+  assert.ok(ids(direct).includes('direct-armor'));
+  assert.ok(stepOf(direct, 'apis').commands.some((c) => c.code.includes('modelarmor.googleapis.com')));
+
+  const defaultSteps = stepsFor();
+  assert.equal(stepOf(defaultSteps, 'gateway-out').title, 'Create the egress gateway, watch-only');
+  assert.equal(stepOf(defaultSteps, 'gateway-in').title, 'Create the ingress gateway');
+  assert.equal(stepOf(defaultSteps, 'armor-attach').title, 'Attach Model Armor screening to the gateways');
+  assert.equal(stepOf(defaultSteps, 'enforce').title, 'Switch the egress gateway from watch-only to enforcing');
+  assert.ok(stepOf(defaultSteps, 'access-policy').commands.some((c) => c.tool === 'none' && c.sources.includes('reg-google-mcp-global') && c.code.includes("'global'")));
+  assert.ok(stepOf(defaultSteps, 'genai-eval').commands.some((c) => c.tool === 'none' && c.sources.includes('eval-adk-env') && c.sources.includes('eval-sim-needs-version')));
+
+  const rtSecret = stepsFor({ host: 'runtime', framework: 'langgraph', creds: 'own' });
+  assert.ok(stepOf(rtSecret, 'secret-manager').commands.some((c) => c.sources.includes('rt-secret-same-project')));
+
+  for (const host of ['cloudrun', 'gke', 'other']) {
+    const s = stepsFor({ host, googleData: true, criticality: 'tier3' });
+    const gd = stepOf(s, 'grant-data');
+    assert.ok(gd, `grant-data present on ${host}`);
+    assert.deepEqual(gd.parts, []);
+    assert.equal(gd.commands[0]?.tool, 'none');
+  }
+
+  const otlp = stepOf(stepsFor({ host: 'cloudrun', framework: 'langgraph' }), 'otlp-telemetry');
+  assert.ok(otlp.commands.some((c) => c.file === 'otel.properties' && c.code.includes('OTEL_EXPORTER_OTLP_ENDPOINT')));
+  assert.ok(otlp.commands.some((c) => c.tool === 'none' && c.code.includes('Java/JVM')));
 });

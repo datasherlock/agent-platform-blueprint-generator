@@ -1,103 +1,118 @@
 // @ts-check
 /**
- * Checks on a plan (SPEC section 9): problems (the plan cannot work as chosen), warnings (it works, with a
- * risk) and notes. Each carries its sources; where a fix exists, the first fix removes the check.
+ * Checks on a v2 plan (SPEC-v2 section 8 + applicable v1 platform checks).
+ * Every check carries its sources; where a fix exists, the first fix removes the check (A15).
  */
-import { REGIONS, overrideKey } from './fields.js';
-import { PART_IN_SENTENCE, PART_NAMES, PRODUCT, SENSITIVITY_NAMES, STAGE_WORDS, capitalize, count, hostShort } from './names.js';
-// The "Move to {region}" fixes are data in the engine (SPEC 9.1); the dependency rules live there too.
-import { WANTS_NEEDED, availability, fallbackRegion, requirements } from './engine.js';
+import { pillarOverrideKey } from './fields.js';
+import { PART_IN_SENTENCE, PART_NAMES, PRODUCT, STAGE_WORDS, capitalize, count, hostShort, nodesOf } from './names.js';
+import { REGION_LISTS, availability, fallbackRegion, requirements } from './engine.js';
 
 /**
  * @typedef {import('./types.js').Inputs} Inputs
  * @typedef {import('./types.js').PartId} PartId
+ * @typedef {import('./types.js').PillarId} PillarId
  * @typedef {import('./types.js').Plan} Plan
  * @typedef {import('./types.js').Step} Step
  * @typedef {import('./types.js').Check} Check
  * @typedef {import('./types.js').Level} Level
  * @typedef {import('./types.js').SourceId} SourceId
- * @typedef {import('./types.js').Decision} Decision
  * @typedef {Check['fixes'][number]} Fix
  */
 
-/** Every check id (the part before a colon), in the order of SPEC 9. A test exists for each. */
+/** Every check id family (the prefix before a colon). */
 export const CHECK_IDS = Object.freeze([
-  'missing-dependency', 'dependency-blocked', 'screening-reads-nothing', 'ge-needs-runtime',
-  'wanted-blocked', 'limited-preview', 'open-egress', 'shared-account', 'no-own-identity', 'no-screening',
-  'screening-cannot-help', 'model-not-screened', 'front-door-empty', 'no-vault', 'action-rule-limits',
-  'door-needs-rebuild', 'ge-a2a-only',
-  'watch-only-first', 'shared-doors', 'baseline-roles', 'no-identity-later', 'door-later', 'org-constraint',
-  'destinations-to-list', 'preview-in-plan', 'no-action-rules', 'screening-limits', 'loses-threat-detection',
-  'telemetry-setup', 'user-sign-in-needs-ui', 'vault-region', 'outside-model', 'ge-region', 'ge-screening',
-  'perimeter', 'own-keys', 'hipaa-coverage', 'residency', 'private-interface-conflict',
+  'cmek-multiregion-conflict',
+  'missing-dependency',
+  'dependency-blocked',
+  'ge-needs-runtime',
+  'rt-tier1-sla-gap',
+  'gateway-region-excluded',
+  'armor-region-unavailable',
+  'cloudrun-default-sa-risk',
+  'apigee-extproc-egress-only',
+  'direct-armor-fail-open',
+  'limited-preview',
+  'model-not-screened',
+  'action-rule-limits',
+  'door-needs-rebuild',
+  'ge-a2a-only',
+  'non-adk-auth-fallback',
+  'non-adk-guardrails-fallback',
+  'gateway-preview-host',
+  'no-action-rules',
+  'watch-only-first',
+  'shared-doors',
+  'baseline-roles',
+  'org-constraint',
+  'destinations-to-list',
+  'preview-in-plan',
+  'screening-limits',
+  'loses-threat-detection',
+  'user-sign-in-needs-ui',
+  'vault-region',
+  'outside-model',
+  'ge-region',
+  'ge-screening',
+  'perimeter',
+  'own-keys',
+  'hipaa-coverage',
+  'residency',
+  'private-interface-conflict',
+  'rollback-binding-trap',
+  'session-data-governance',
+  'no-token-budget',
+  'production-quota-cliffs',
+  'byoc-root-ca',
+  'multi-region-runtime-gw-mismatch',
+  'llamaindex-preview',
+  'deferred-scheduling-placement',
 ]);
 
 /** @type {Record<Level, number>} */
 const LEVEL_ORDER = { error: 0, warn: 1, info: 2 };
 
-/** @param {PartId} part */
-const plain = (part) => PART_NAMES[part].plain;
+const plain = (/** @type {PartId} */ part) => PART_NAMES[part].plain;
+const lower = (/** @type {PartId} */ part) => PART_NAMES[part].plain.toLowerCase();
 
-/** @param {PartId} part */
-const lower = (part) => PART_NAMES[part].plain.toLowerCase();
-
-/**
- * @param {PartId} part
- * @param {'auto'|'on'|'off'} value
- * @returns {Partial<Inputs>}
- */
-function override(part, value) {
-  const key = overrideKey(part);
-  return key ? /** @type {Partial<Inputs>} */ ({ [key]: value }) : {};
+/** @param {PartId} part @returns {PillarId} */
+function pillarForPart(part) {
+  const node = nodesOf(part)[0];
+  return /** @type {PillarId} */ (node ?? 'gateway');
 }
 
-/**
- * The change that makes a blocked part usable again, or null when no input change of that kind exists
- * (a host or a framework the documentation does not describe).
- * @param {PartId} part
- * @param {Inputs} inputs
- * @param {PartId[]} [alsoKeep]  parts that should not become blocked by region through the move
- * @returns {Fix | null}
- */
-function unblock(part, inputs, alsoKeep = []) {
-  const target = part === 'access' ? 'gatewayOut' : part;
-  const now = availability(target, inputs);
-  if (!now.blocked) return null;
-  if (now.blocked === 'gaOnly') return { label: 'Allow Preview features', patch: { allowPreview: true } };
-  if (now.blocked !== 'region') return null;
-  // Prefer a region in the same part of the world where the other parts involved also work.
-  const prefix = inputs.region.split('-')[0];
-  /** @param {string} region */
-  const fits = (region) => [target, ...alsoKeep].every((p) => availability(p, { ...inputs, region }).blocked !== 'region');
-  const region =
-    REGIONS.find((r) => r.split('-')[0] === prefix && fits(r)) ?? (fits(fallbackRegion(target, inputs)) ? fallbackRegion(target, inputs) : REGIONS.find(fits));
-  if (!region) return null;
-  const there = availability(target, { ...inputs, region });
-  if (there.blocked === 'gaOnly') {
-    return { label: `Move to ${region} and allow Preview features`, patch: { region, allowPreview: true } };
-  }
-  return there.blocked ? null : { label: `Move to ${region}`, patch: { region } };
+/** @param {PartId} part @returns {Partial<Inputs>} */
+function resetPillarFor(part) {
+  const key = pillarOverrideKey(pillarForPart(part));
+  return key ? /** @type {Partial<Inputs>} */ ({ [key]: 'auto' }) : {};
 }
 
 /**
  * @param {Plan} plan
- * @param {Step[]} steps
- * @returns {Check[]}  sorted error, warn, info
+ * @param {Step[]} _steps
+ * @returns {Check[]}
  */
-export function buildChecks(plan, steps) {
-  const { inputs, decisions, screenable, armorOn } = plan;
+export function buildChecks(plan, _steps) {
+  const { inputs, decisions, pillars, screenable } = plan;
   const d = decisions;
   const n = plan.destinationCount;
   const host = hostShort(inputs.host);
   const onRuntime = inputs.host === 'runtime';
   const sensitive = inputs.sensitivity === 'personal' || inputs.sensitivity === 'regulated';
   const exposed = sensitive || inputs.untrusted;
-  const armorWanted = exposed && screenable.any;
   const aDoor = d.gatewayIn.included || d.gatewayOut.included;
-  const stepIds = new Set(steps.map((step) => step.id));
+
+  const gwExcluded = REGION_LISTS.find((r) => r.rule === 'A-REG-GW')?.regions ?? [];
+  const armRegions = REGION_LISTS.find((r) => r.rule === 'A-REG-ARM')?.regions ?? [];
+  const govRegions = REGION_LISTS.find((r) => r.rule === 'A-REG-GOV')?.regions ?? [];
+
+  const gwVerdict = pillars.gateway.verdict;
+  const gwOpt = gwVerdict === 'recommended' ? pillars.gateway.selectedOption.id : 'defer';
+  const guardVerdict = pillars.guardrails.verdict;
+  const guardOpt = guardVerdict === 'recommended' ? pillars.guardrails.selectedOption.id : 'defer';
 
   /** @type {Check[]} */
   const checks = [];
+
   /**
    * @param {Level} level
    * @param {string} id
@@ -105,24 +120,33 @@ export function buildChecks(plan, steps) {
    * @param {string} text
    * @param {SourceId[]} sources
    * @param {PartId | undefined} part
+   * @param {PillarId | undefined} pillar
    * @param {(Fix | null)[]} [fixes]
    */
-  const add = (level, id, title, text, sources, part, fixes = []) => {
+  const add = (level, id, title, text, sources, part, pillar, fixes = []) => {
     /** @type {Check} */
     const check = { id, level, title, text, sources, fixes: /** @type {Fix[]} */ (fixes.filter(Boolean)) };
     if (part) check.part = part;
+    if (pillar) check.pillar = pillar;
     checks.push(check);
   };
 
-  /**
-   * The fix that puts a left-out part back: automatic when the tool would include it, otherwise forced on.
-   * @param {PartId} part
-   * @param {string} label
-   * @returns {Fix}
-   */
-  const include = (part, label) => ({ label, patch: override(part, d[part].auto === 'needed' ? 'auto' : 'on') });
+  // ---- v2 Errors ------------------------------------------------------------------------------------------
 
-  // ---- Problems ------------------------------------------------------------------------------------------
+  if (inputs.cmek && onRuntime && plan.multiRegionActive) {
+    add(
+      'error',
+      'cmek-multiregion-conflict',
+      'Customer-Managed Encryption Keys (CMEK) cannot be used with multi-regional Agent Runtime',
+      'Customer-Managed Encryption Keys (CMEK) are unsupported on multi-regional endpoints and cannot be changed after deployment.',
+      ['cmek-no-multiregion-runtime', 'rt-cmek-immutable'],
+      undefined,
+      'resilience',
+      [{ label: 'Use single region for encryption keys', patch: { multiRegion: 'single' } }],
+    );
+  }
+
+  // ---- Low-level dependency errors (when user overrides a pillar into an incompatible pair) ---------------
 
   for (const a of /** @type {PartId[]} */ (Object.keys(d))) {
     if (!d[a].included) continue;
@@ -130,6 +154,14 @@ export function buildChecks(plan, steps) {
       const b = req.needs;
       if (d[b].included) continue;
       if (d[b].availability.blocked) {
+        const fixes = /** @type {Fix[]} */ ([]);
+        if (d[b].availability.blocked === 'gaOnly') fixes.push({ label: 'Allow Preview features', patch: { allowPreview: true } });
+        else if (d[b].availability.blocked === 'region') {
+          const to = fallbackRegion(b, inputs);
+          fixes.push({ label: `Move to ${to}`, patch: { region: to } });
+        }
+        const resetA = resetPillarFor(a);
+        if (Object.keys(resetA).length) fixes.push({ label: `Use recommended ${PILLAR_SHORT_LABEL[pillarForPart(a)]}`, patch: resetA });
         add(
           'error',
           `dependency-blocked:${a}:${b}`,
@@ -137,27 +169,25 @@ export function buildChecks(plan, steps) {
           `${req.text} ${d[b].availability.text}`,
           [...req.sources, ...d[b].availability.sources],
           a,
-          [unblock(b, inputs, [a]), { label: `Leave out ${lower(a)}`, patch: override(a, 'off') }],
+          pillarForPart(a),
+          fixes,
         );
       } else {
-        add('error', `missing-dependency:${a}:${b}`, `${plain(a)} cannot work without ${lower(b)}`, req.text, req.sources, a, [
-          { label: `Include ${lower(b)}`, patch: override(b, 'auto') },
-          { label: `Leave out ${lower(a)}`, patch: override(a, 'off') },
-        ]);
+        const fixes = /** @type {Fix[]} */ ([]);
+        const bKey = pillarOverrideKey(pillarForPart(b));
+        const aKey = pillarOverrideKey(pillarForPart(a));
+        const bAutoWorks = bKey && inputs[bKey] !== 'auto' && (onRuntime || b !== 'identity');
+        if (bAutoWorks) {
+          fixes.push({ label: `Include ${lower(b)}`, patch: { [bKey]: 'auto' } });
+        }
+        if (aKey && inputs[aKey] !== 'auto') {
+          fixes.push({ label: `Use recommended ${PILLAR_SHORT_LABEL[pillarForPart(a)]}`, patch: { [aKey]: 'auto' } });
+        } else if (!bAutoWorks && b === 'identity' && bKey) {
+          fixes.push({ label: `Include ${lower(b)}`, patch: onRuntime ? { [bKey]: 'auto' } : { host: 'runtime', [bKey]: 'auto' } });
+        }
+        add('error', `missing-dependency:${a}:${b}`, `${plain(a)} cannot work without ${lower(b)}`, req.text, req.sources, a, pillarForPart(a), fixes);
       }
     }
-  }
-
-  if (d.armor.included && !screenable.any) {
-    add(
-      'error',
-      'screening-reads-nothing',
-      "Screening on a door would read none of this agent's traffic",
-      `It covers tool-server calls, some agent-to-agent calls, outside models in one format, and messages to ${PRODUCT.adk} agents on ${PRODUCT.runtime}.`,
-      ['arm-egress-mcp', 'arm-egress-llm-openai', 'arm-ingress-non-adk'],
-      'armor',
-      [{ label: 'Set screening back to automatic', patch: { ov_armor: 'auto' } }],
-    );
   }
 
   if (inputs.callers === 'ge' && inputs.framework === 'adk' && !onRuntime) {
@@ -165,30 +195,91 @@ export function buildChecks(plan, steps) {
       'error',
       'ge-needs-runtime',
       `${PRODUCT.ge} takes ${PRODUCT.adk} agents only from ${PRODUCT.runtime}`,
-      `From other hosts an agent can be added only as an agent-to-agent (${PRODUCT.a2a}) agent, in Preview, and those calls bypass the doors.`,
+      `From other hosts an agent can be added only as an agent-to-agent (${PRODUCT.a2a}) agent, in Preview, and those calls bypass the gateways.`,
       ['ge-adk-must-stay-on-runtime', 'ge-a2a-any-host', 'ge-a2a-no-gateway'],
       undefined,
+      'deploy',
       [{ label: `Run on ${PRODUCT.runtime}`, patch: { host: 'runtime' } }],
     );
   }
 
-  // ---- Warnings ------------------------------------------------------------------------------------------
+  // ---- v2 Warnings ----------------------------------------------------------------------------------------
 
-  for (const a of /** @type {PartId[]} */ (Object.keys(d))) {
-    const decision = d[a];
-    // The vault has its own warning, with the cause spelled out (no-vault).
-    if (a === 'auth' || a === 'access') continue;
-    if (decision.availability.blocked && decision.override === 'auto' && WANTS_NEEDED.includes(decision.rule)) {
-      add(
-        'warn',
-        `wanted-blocked:${a}`,
-        `${plain(a)} ${a === 'telemetry' ? 'are' : 'is'} recommended but not available here`,
-        decision.availability.text,
-        decision.availability.sources,
-        a,
-        [unblock(a, inputs)],
-      );
-    }
+  if (inputs.criticality === 'tier1' && onRuntime) {
+    add(
+      'warn',
+      'rt-tier1-sla-gap',
+      'Agent Runtime has no published SLA or documented cross-region DR',
+      'Neither Agent Runtime nor Agent Gateway lists a published Service Level Agreement (SLA) or automated cross-region Disaster Recovery (DR). Dual single-region deployments behind Apigee or Global Load Balancing provide customer-engineered failover.',
+      ['ha-vertex-sla-covered', 'c-rt-no-dr-docs', 'gw-same-region'],
+      undefined,
+      'resilience',
+      [{ label: 'Move to Cloud Run (99.95% uptime)', patch: { host: 'cloudrun' } }],
+    );
+  }
+
+  if (onRuntime && gwExcluded.includes(inputs.region)) {
+    const to = fallbackRegion('gatewayOut', inputs);
+    add(
+      'warn',
+      'gateway-region-excluded',
+      `Agent Gateway is not offered in ${inputs.region}`,
+      `Agent Gateway is excluded in ${inputs.region}, so Apigee or a direct boundary is promoted instead.`,
+      ['loc-gateway-excluded'],
+      'gatewayOut',
+      'gateway',
+      [{ label: `Move to ${to}`, patch: { region: to } }],
+    );
+  }
+
+  if (!armRegions.includes(inputs.region) && (exposed || guardOpt === 'guard-gw-armor' || guardOpt === 'guard-direct-armor' || guardOpt === 'guard-gw-armor-sgp')) {
+    const to = fallbackRegion('armor', inputs);
+    add(
+      'warn',
+      'armor-region-unavailable',
+      `Model Armor is not offered in ${inputs.region}`,
+      `Both gateway and direct Model Armor endpoints are unavailable in ${inputs.region}.`,
+      ['arm-regions', 'arm-same-region'],
+      'armor',
+      'guardrails',
+      [{ label: `Move to ${to}`, patch: { region: to } }],
+    );
+  }
+
+  if (inputs.host === 'cloudrun') {
+    add(
+      'warn',
+      'cloudrun-default-sa-risk',
+      'Avoid the default Compute Engine service account on Cloud Run',
+      'Create a dedicated per-agent service identity so Cloud Run permissions are not shared across services.',
+      ['alt-id-run-avoid-default-sa', 'alt-id-run-service-identity'],
+      undefined,
+      'identity',
+    );
+  }
+
+  if (gwOpt === 'gw-apigee-extproc') {
+    add(
+      'warn',
+      'apigee-extproc-egress-only',
+      'Apigee extension processor covers egress in one region only',
+      'Apigee external processor integration works only on Agent-to-Anywhere (egress) in the same region, not Client-to-Agent ingress.',
+      ['alt-gw-apigee-extproc'],
+      'gatewayOut',
+      'gateway',
+    );
+  }
+
+  if (guardOpt === 'guard-direct-armor' && inputs.model === 'google') {
+    add(
+      'warn',
+      'direct-armor-fail-open',
+      'Direct Gemini Model Armor fails open; REST calls let you fail closed',
+      'Vertex AI direct Gemini integration and Floor Settings fail open and skip streaming. Call Model Armor REST endpoints explicitly from code to fail closed.',
+      ['arm-direct-fail-open', 'arm-floor-what', 'arm-floor-inline', 'alt-arm-direct-sanitize-prompt'],
+      'armor',
+      'guardrails',
+    );
   }
 
   for (const a of /** @type {PartId[]} */ (Object.keys(d))) {
@@ -200,103 +291,21 @@ export function buildChecks(plan, steps) {
         `${capitalize(PART_IN_SENTENCE[a])} ${a === 'telemetry' || a === 'access' ? 'are' : 'is'} in ${STAGE_WORDS.limited} on ${host}.`,
         d[a].availability.sources,
         a,
+        pillarForPart(a),
       );
     }
-  }
-
-  if (!d.gatewayOut.included && !d.gatewayOut.availability.blocked && n > 0 && exposed) {
-    add(
-      'warn',
-      'open-egress',
-      'Nothing limits where the agent calls',
-      `${sensitive ? `It sees ${SENSITIVITY_NAMES[inputs.sensitivity]} data` : 'It reads outside content'} and no checkpoint stands between it and ${count(n, 'destination')}.`,
-      ['gw-door', 'c-egress-when'],
-      'gatewayOut',
-      [include('gatewayOut', 'Include the exit door')],
-    );
-  }
-
-  if (!d.identity.included && !d.identity.availability.blocked && inputs.env === 'production') {
-    if (onRuntime) {
-      add(
-        'warn',
-        'shared-account',
-        'The agent runs as the shared default account',
-        'The default account is shared with every other agent that also uses it. Anything granted to that account is open to all of them.',
-        ['rt-id-default-shared-risk', 'iam-shared-service-agent'],
-        'identity',
-        [{ label: 'Include own identity', patch: { ov_identity: 'auto' } }],
-      );
-    } else {
-      add(
-        'warn',
-        'no-own-identity',
-        'Access cannot be granted to this agent alone',
-        'Its own identity lets access be granted to this agent alone, and no other workload shares it.',
-        ['id-own-id', 'id-least-access'],
-        'identity',
-        [{ label: 'Include own identity', patch: { ov_identity: 'auto' } }],
-      );
-    }
-  }
-
-  if (armorWanted && !d.armor.included && !d.armor.availability.blocked) {
-    add(
-      'warn',
-      'no-screening',
-      'Messages and tool results are not screened',
-      'Nothing looks for leaked data or hidden instructions.',
-      ['arm-screens', 'c-screen-when'],
-      'armor',
-      [{ label: 'Include content screening', patch: { ov_armor: 'auto' } }],
-    );
-  }
-
-  if (exposed && !screenable.any) {
-    add(
-      'warn',
-      'screening-cannot-help',
-      "Screening on a door would not read this agent's traffic",
-      `For calls to ${PRODUCT.gemini} models, ${PRODUCT.armor} has a separate direct integration; it lets calls through if screening fails.`,
-      ['arm-direct-generatecontent', 'arm-direct-fail-open', 'arm-egress-llm-openai'],
-      'armor',
-    );
   }
 
   if (d.armor.included && inputs.model === 'google') {
     add(
       'warn',
       'model-not-screened',
-      `Calls to ${PRODUCT.gemini} models are not screened at the exit door`,
+      `Calls to ${PRODUCT.gemini} models are not screened at the egress gateway`,
       `They need the separate direct integration of ${PRODUCT.armor}, which lets calls through if screening fails.`,
       ['arm-egress-llm-openai', 'arm-direct-generatecontent', 'arm-direct-fail-open'],
       'armor',
+      'guardrails',
     );
-  }
-
-  if (d.gatewayIn.included && !armorOn.in) {
-    add(
-      'warn',
-      'front-door-empty',
-      'The front door has nothing attached',
-      'A front door with no policy lets every request through.',
-      ['gw-ingress-open-by-default', 'az-ingress-one-policy'],
-      'gatewayIn',
-      [{ label: 'Set the front door back to automatic', patch: { ov_gatewayIn: 'auto' } }],
-    );
-  }
-
-  if (inputs.creds !== 'none' && !d.auth.included) {
-    const blocked = d.auth.availability.blocked;
-    const text =
-      blocked === 'host' || blocked === 'framework'
-        ? `The documentation describes the vault only for ${PRODUCT.adk} agents on ${PRODUCT.runtime}.`
-        : blocked === 'gaOnly'
-          ? 'The vault is in Preview, and you asked for generally available features only.'
-          : 'You left the vault out.';
-    add('warn', 'no-vault', "Outside keys and sign-ins live in the agent's code", text, ['am-what', 'am-status-preview', 'am-adk-version'], 'auth', [
-      blocked ? withOverride(unblock('auth', inputs), 'auth', 'auto') : { label: 'Include the credentials vault', patch: { ov_auth: 'auto' } },
-    ]);
   }
 
   if (d.governance.included) {
@@ -304,9 +313,10 @@ export function buildChecks(plan, steps) {
       'warn',
       'action-rule-limits',
       'Action rules can stop the agent from starting',
-      `They do not work with streamed model replies. ${PRODUCT.grpc} has to be excluded in the policy, or the agent fails to start. Start in watch-only mode.`,
-      ['gov-no-streaming', 'gov-grpc-startup', 'gov-dry-run-first'],
+      `Semantic governance breaks streamed replies unless ${PRODUCT.grpc} is excluded in policy. User-intent inspection starts on, and denial messages can quote rules back.`,
+      ['gov-no-streaming', 'gov-grpc-startup', 'gov-dry-run-first', 'gov-intent-default', 'gov-rationale-exposure'],
       'governance',
+      'guardrails',
     );
   }
 
@@ -314,10 +324,11 @@ export function buildChecks(plan, steps) {
     add(
       'warn',
       'door-needs-rebuild',
-      'The existing exit door may have to be recreated',
-      'The network link has to be there when the door is created. A door made without one is deleted and made again.',
+      'The existing egress gateway may have to be recreated',
+      'The network link has to be there when the gateway is created. A gateway made without one is deleted and made again.',
       ['gwn-recreate-gateway', 'gwn-attachment-immutable'],
       'gatewayOut',
+      'gateway',
     );
   }
 
@@ -326,22 +337,75 @@ export function buildChecks(plan, steps) {
       'warn',
       'ge-a2a-only',
       `${PRODUCT.ge} takes this agent only as an ${PRODUCT.a2a} agent`,
-      'That agent-to-agent path is in Preview and its calls bypass the doors.',
+      'That agent-to-agent path is in Preview and its calls bypass the gateways.',
       ['ge-adk-purpose', 'ge-a2a-any-host', 'ge-a2a-preview', 'ge-a2a-no-gateway'],
       undefined,
+      'deploy',
     );
   }
 
-  // ---- Notes ---------------------------------------------------------------------------------------------
+  // ---- Notes ----------------------------------------------------------------------------------------------
+
+  if (inputs.framework !== 'adk' && inputs.creds !== 'none' && onRuntime) {
+    add(
+      'info',
+      'non-adk-auth-fallback',
+      'Auth Manager requires ADK; Secret Manager is promoted instead',
+      'Agent Identity auth manager applies only to ADK agents (version 1.29.0 or later), so Secret Manager holds outside keys.',
+      ['am-adk-version', 'alt-sec-secret-manager'],
+      undefined,
+      'identity',
+    );
+  }
+
+  if (inputs.framework !== 'adk' && exposed && onRuntime) {
+    add(
+      'info',
+      'non-adk-guardrails-fallback',
+      'Non-ADK ingress prompts are not screened by Agent Gateway',
+      'Gateway ingress Model Armor covers ADK streamQuery calls only; use Direct Model Armor REST API for prompt sanitization.',
+      ['arm-ingress-non-adk', 'alt-arm-direct-sanitize-prompt'],
+      undefined,
+      'guardrails',
+    );
+  }
+
+  if ((inputs.host === 'cloudrun' || inputs.host === 'gke' || inputs.host === 'other') && (gwOpt === 'gw-managed' || gwOpt === 'gw-xc-agent-gateway')) {
+    add(
+      'info',
+      'gateway-preview-host',
+      `Agent Gateway on ${host} is in Preview or Limited Preview`,
+      'For generally available (GA) production guarantees, switch to the recommended boundary option.',
+      ['gwh-run-egress-limited', 'gwh-gke-preview', 'gwh-xc-limited'],
+      'gatewayOut',
+      'gateway',
+      inputs.ov_gateway !== 'auto' ? [{ label: 'Use recommended gateway (#1)', patch: { ov_gateway: 'auto' } }] : [],
+    );
+  }
+
+  if (inputs.actions === 'write' && !inputs.enableGovernance) {
+    const canOptIn = onRuntime && govRegions.includes(inputs.region) && inputs.allowPreview && (gwOpt === 'gw-managed' || gwOpt === 'gw-apigee-extproc');
+    add(
+      'info',
+      'no-action-rules',
+      'Nothing checks tool calls; write actions need Human-in-the-Loop (HITL) approval',
+      'Semantic governance is in Preview, judged by a language model that can err. Pair irreversible write actions with deterministic Human-in-the-Loop (HITL) approval.',
+      ['gov-every-action', 'gov-can-be-wrong', 'c-rules-when', 'c-hitl-write'],
+      'governance',
+      'guardrails',
+      canOptIn ? [{ label: 'Enable action rules (Preview)', patch: { enableGovernance: true } }] : [],
+    );
+  }
 
   if (plan.watchOnly) {
     add(
       'info',
       'watch-only-first',
-      'The exit door starts in watch-only mode',
+      'The egress gateway starts in watch-only mode',
       `The agent's own calls to Google fail if they are not allowed first. Watch, read the logs, then enforce.${d.armor.included ? ' Screening blocks from the start unless you set it otherwise.' : ''}`,
       d.armor.included ? ['gw-498-on-bind', 'dry-recommended-first', 'dry-discover-endpoints', 'arm-default-block'] : ['gw-498-on-bind', 'dry-recommended-first', 'dry-discover-endpoints'],
       'gatewayOut',
+      'gateway',
     );
   }
 
@@ -349,10 +413,11 @@ export function buildChecks(plan, steps) {
     add(
       'info',
       'shared-doors',
-      'All agents in this project and region share the same doors',
-      `Every ${PRODUCT.runtime} agent in one project and region uses the same exit door and the same front door.`,
-      ['gw-one-gateway-per-project-region'],
+      'All agents in this project and region share the same gateways',
+      `Every ${PRODUCT.runtime} agent in one project and region uses one egress and one ingress gateway. Cross-project linking is egress-only; separate projects per environment.`,
+      ['gw-one-gateway-per-project-region', 'gw-cross-project-egress-only'],
       d.gatewayOut.included ? 'gatewayOut' : 'gatewayIn',
+      'gateway',
     );
   }
 
@@ -364,27 +429,7 @@ export function buildChecks(plan, steps) {
       'A recreated agent gets a new identity; grants made to the old one are left behind.',
       ['gw-agent-roles', 'id-redeploy-new-principal', 'id-principalset'],
       'identity',
-    );
-  } else {
-    add(
-      'info',
-      'no-identity-later',
-      'To add a door or action rules later, create the agent again',
-      'Adding a door to an existing agent does not change its identity type.',
-      ['gw-identity-not-retro', 'id-no-retrofit'],
       'identity',
-      [d.identity.availability.blocked ? unblockAndInclude('identity') : { label: 'Include own identity', patch: { ov_identity: d.identity.auto === 'needed' ? 'auto' : 'on' } }],
-    );
-  }
-
-  if (d.identity.included && !aDoor && onRuntime) {
-    add(
-      'info',
-      'door-later',
-      'A door can be added later, at a cost',
-      `Only through the ${PRODUCT.rest}, and it archives every earlier revision of the agent.`,
-      ['gw-binding-rest-only', 'gw-binding-archives-revisions'],
-      'gatewayOut',
     );
   }
 
@@ -393,9 +438,10 @@ export function buildChecks(plan, steps) {
       'info',
       'org-constraint',
       'An organisation policy may block access rules',
-      'A constraint that stops rule bindings is on by default in new organisations. Switch it off first.',
+      'Organisation policy iam.managed.disableAccessPolicyBindings stops rule bindings by default in new organisations. Switch it off first.',
       ['uap-org-constraint', 'uap-org-constraint-default'],
       'access',
+      'gateway',
     );
   }
 
@@ -407,6 +453,7 @@ export function buildChecks(plan, steps) {
       'Outside services are always listed by hand. Default quota is 100 of each kind per project.',
       ['reg-endpoints-manual', 'reg-quota-100'],
       'registry',
+      'catalog',
     );
   }
 
@@ -420,24 +467,10 @@ export function buildChecks(plan, steps) {
         `${capitalize(PART_IN_SENTENCE[a])} ${plural ? 'are' : 'is'} in Preview ${d[a].availability.text.startsWith('Preview in') ? `in ${inputs.region}` : `on ${host}`}.${a === 'governance' ? ' Preview features come as-is and might have limited support.' : ''}`,
         a === 'governance' ? [...new Set([...d[a].availability.sources, 'gov-preview'])] : d[a].availability.sources,
         a,
+        pillarForPart(a),
         [{ label: 'Use generally available features only', patch: { allowPreview: false } }],
       );
     }
-  }
-
-  if (inputs.actions === 'write' && !d.governance.included) {
-    const blocked = d.governance.availability.blocked;
-    const text =
-      blocked === 'gaOnly'
-        ? 'Action rules are in Preview, and you asked for generally available features only.'
-        : blocked === 'region'
-          ? `Action rules are not offered in ${inputs.region}.`
-          : blocked === 'host'
-            ? `The documentation does not describe action rules on ${host}.`
-            : 'Action rules are optional: Preview, with network set-up.';
-    add('info', 'no-action-rules', "Nothing checks the agent's actions against your rules", text, ['gov-every-action', 'c-rules-when'], 'governance', [
-      blocked ? unblockAndInclude('governance') : { label: 'Include action rules', patch: { ov_governance: 'on' } },
-    ]);
   }
 
   if (d.armor.included) {
@@ -445,9 +478,10 @@ export function buildChecks(plan, steps) {
       'info',
       'screening-limits',
       'Screening has blind spots',
-      'It skips file uploads, streamed tool calls and messages over its size limit.',
-      ['arm-no-documents', 'arm-egress-mcp-streaming', 'arm-over-limit-skips'],
+      'Screening inspects single-turn text only and skips uploads, Base64 payloads, streamed tool calls, and oversized messages. Redaction needs block mode with Sensitive Data Protection (SDP).',
+      ['arm-no-documents', 'arm-egress-mcp-streaming', 'arm-over-limit-skips', 'arm-single-turn', 'arm-no-encoded', 'arm-redact-needs-block-mode'],
       'armor',
+      'guardrails',
     );
   }
 
@@ -455,22 +489,11 @@ export function buildChecks(plan, steps) {
     add(
       'info',
       'loses-threat-detection',
-      `Behind a door the agent loses one ${PRODUCT.scc} detector`,
-      `The threat detection that ${PRODUCT.scc} runs for agents does not work for an agent behind a door.`,
+      `Behind a gateway the agent loses one ${PRODUCT.scc} detector`,
+      `The threat detection that ${PRODUCT.scc} runs for agents does not work for an agent behind a gateway.`,
       ['gw-no-threat-detection'],
       d.gatewayOut.included ? 'gatewayOut' : 'gatewayIn',
-    );
-  }
-
-  if (d.telemetry.included && !(inputs.framework === 'adk' && onRuntime) && stepIds.has('telemetry')) {
-    const oneSetting = (inputs.framework === 'langchain' || inputs.framework === 'langgraph') && onRuntime;
-    add(
-      'info',
-      'telemetry-setup',
-      'This agent must be set up to send its records',
-      oneSetting ? "One setting in the agent's code turns records on." : `The agent's code sends its own records, using ${PRODUCT.otel}.`,
-      oneSetting ? ['obs-needs-setup', inputs.framework === 'langchain' ? 'obs-langchain-flag' : 'obs-langgraph-flag'] : ['obs-needs-setup', 'obs-custom-otel'],
-      'telemetry',
+      'gateway',
     );
   }
 
@@ -482,6 +505,7 @@ export function buildChecks(plan, steps) {
       'Your front-end shows the consent prompt and handles the return.',
       ['am-3lo-frontend', 'am-3lo-consent'],
       'auth',
+      'identity',
     );
   }
 
@@ -493,11 +517,12 @@ export function buildChecks(plan, steps) {
       "`global` does not work for the vault. Google's own tool servers are listed only in `global`.",
       ['am-same-region', 'am-no-global', 'reg-google-mcp-global'],
       'auth',
+      'identity',
     );
   }
 
   if (inputs.model === 'external') {
-    add('info', 'outside-model', 'An outside AI model is one more destination', 'List it and allow it like any outside service.', ['gw-llm-access', 'apigee-when'], 'gatewayOut');
+    add('info', 'outside-model', 'An outside AI model is one more destination', 'List it and allow it like any outside service.', ['gw-llm-access', 'apigee-when'], 'gatewayOut', 'gateway');
   }
 
   if (inputs.callers === 'ge') {
@@ -508,15 +533,17 @@ export function buildChecks(plan, steps) {
       'A `us` app takes agents from `us-` regions, an `eu` app from `europe-` regions.',
       ['ge-location-match'],
       undefined,
+      'deploy',
     );
     if (sensitive) {
       add(
         'info',
         'ge-screening',
-        `Screening set in ${PRODUCT.ge} does not cover this agent`,
-        `${PRODUCT.armor} settings made for ${PRODUCT.ge} do not protect a custom agent registered there.`,
-        ['ge-model-armor-not-auto'],
+        `Screening set in ${PRODUCT.ge} skips the agent and model`,
+        `${PRODUCT.armor} in ${PRODUCT.ge} covers registered tools and agents only, not models, data stores, or connectors. Platform availability covers 99.5% Stream Assist or 99.9% Search Service Level Agreement (SLA).`,
+        ['ge-model-armor-not-auto', 'gwh-ge-not-routed', 'ha-ge-sla'],
         'armor',
+        'guardrails',
       );
     }
   }
@@ -526,13 +553,15 @@ export function buildChecks(plan, steps) {
       'info',
       'perimeter',
       'Put the project in the perimeter before creating the agent',
-      `An agent created earlier keeps public internet access.${d.gatewayOut.included ? ' The exit door needs a network link that carries all traffic.' : ''}`,
+      `An agent created earlier keeps public internet access.${d.gatewayOut.included ? ' The egress gateway needs a network link that carries all traffic.' : ''}${onRuntime ? ' Private endpoints cap Agent Runtime at 100 instances.' : ''}`,
       [
         'vpcsc-runtime-before-deploy',
         ...(d.gatewayOut.included ? /** @type {SourceId[]} */ (['gwn-vpcsc-all-traffic']) : []),
         ...(d.governance.included ? /** @type {SourceId[]} */ (['gov-vpcsc-preview']) : []),
+        ...(onRuntime ? /** @type {SourceId[]} */ (['rt-max-instances-vpcsc']) : []),
       ],
       undefined,
+      'resilience',
     );
   }
 
@@ -544,6 +573,7 @@ export function buildChecks(plan, steps) {
       `On ${PRODUCT.runtime}, the encryption key is chosen at creation and cannot be changed; single-region endpoints only. Other hosts' key settings are not in this guide.`,
       ['rt-cmek-at-create', 'rt-cmek-immutable', 'cmek-no-multiregion-runtime'],
       undefined,
+      'resilience',
     );
   }
 
@@ -552,49 +582,146 @@ export function buildChecks(plan, steps) {
       'info',
       'hipaa-coverage',
       `${PRODUCT.hipaa} is stated for ${PRODUCT.runtime}, not for the control services`,
-      `The documentation makes no ${PRODUCT.hipaa} statement for the doors, identity, approved list, screening or action rules.`,
+      `The documentation makes no ${PRODUCT.hipaa} statement for the gateways, identity, approved list, screening or action rules.`,
       ['rt-security-table', 'c-hipaa-silent'],
       undefined,
+      'resilience',
     );
   }
 
   if (inputs.sensitivity === 'regulated' && d.governance.included) {
-    add('info', 'residency', 'Action rules are judged outside your region', 'Evaluation runs in the US or EU multi-region.', ['gov-ml-processing'], 'governance');
+    add('info', 'residency', 'Action rules are judged outside your region', 'Evaluation runs in the US or EU multi-region.', ['gov-ml-processing'], 'governance', 'guardrails');
   }
 
   if (inputs.privateDest && d.gatewayOut.included && onRuntime) {
     add(
       'info',
       'private-interface-conflict',
-      "Use the exit door's network link, not the agent's own",
+      "Use the egress gateway's network link, not the agent's own",
       'An agent can send outbound traffic through only one of them.',
       ['net-psc-gateway-conflict'],
       'gatewayOut',
+      'gateway',
+    );
+  }
+
+  // ---- Senior Principal Architect polish checks (#133) ---------------------------------------------------
+
+  if (aDoor && onRuntime) {
+    add(
+      'warn',
+      'rollback-binding-trap',
+      'Gateway binding permanently archives older Agent Runtime revisions',
+      'Changing the gateway binding archives earlier revisions permanently so they cannot serve again. New deny rules also do not cut open streams.',
+      ['gw-binding-archives-revisions', 'rt-rev-archive-final', 'gw-no-kill-streams'],
+      d.gatewayOut.included ? 'gatewayOut' : 'gatewayIn',
+      'gateway',
+    );
+  }
+
+  if (onRuntime && (sensitive || inputs.hipaa)) {
+    add(
+      'warn',
+      'session-data-governance',
+      'Agent Runtime sessions keep transcripts for 365 days by default',
+      'Sessions persist for 365 days unless set otherwise, and listing sessions ignores IAM conditions. Shorten expiry at creation and lock down viewer roles.',
+      ['ses-ttl-default', 'rt-own-sessions-only', 'ses-iam-list-unconditional', 'ses-delete-cascade'],
+      undefined,
+      'deploy',
+    );
+  }
+
+  if (inputs.criticality !== 'tier3' && gwOpt !== 'gw-apigee-extproc' && gwOpt !== 'gw-apigee-standalone' && gwOpt !== 'defer') {
+    const apigeeOpt = (onRuntime && gwExcluded.includes(inputs.region)) || inputs.host === 'other' ? 'opt1' : 'opt2';
+    add(
+      'info',
+      'no-token-budget',
+      'No token budget is active on this gateway path',
+      'Agent Gateway token budgets are not yet available. Add Apigee to enforce Large Language Model (LLM) token quotas and cost ceilings.',
+      ['tok-coming-soon', 'alt-gw-apigee-token-quota', 'c-finops-controls'],
+      'gatewayOut',
+      'gateway',
+      [{ label: 'Use Apigee for token budgets', patch: { ov_gateway: apigeeOpt } }],
+    );
+  }
+
+  if (inputs.criticality !== 'tier3' && (onRuntime || d.armor.included)) {
+    /** @type {SourceId[]} */
+    const quotaSources = onRuntime && d.armor.included
+      ? ['rt-quota-query', 'arm-quota-extproc']
+      : onRuntime
+        ? ['rt-quota-query']
+        : ['arm-quota-extproc'];
+    add(
+      'info',
+      'production-quota-cliffs',
+      'Default Runtime and Gateway callout quotas cap early growth',
+      'Default quotas allow 90 Runtime queries per minute (QPM) and 600 gateway callouts per minute. Request increases before production launch.',
+      quotaSources,
+      onRuntime ? undefined : 'armor',
+      onRuntime ? 'deploy' : 'guardrails',
+    );
+  }
+
+  if (d.gatewayOut.included && onRuntime && inputs.framework === 'custom') {
+    add(
+      'info',
+      'byoc-root-ca',
+      'Custom containers must bake in the egress gateway root certificate',
+      'Bring Your Own Container (BYOC) agents behind an Agent Gateway egress path fail Transport Layer Security without the gateway root certificate in their image.',
+      ['gw-byoc-cert'],
+      'gatewayOut',
+      'gateway',
+    );
+  }
+
+  if (onRuntime && plan.multiRegionActive) {
+    add(
+      'warn',
+      'multi-region-runtime-gw-mismatch',
+      'Multi-regional Agent Runtime does not span a single Agent Gateway',
+      'Agent Runtime offers multi-regional endpoints, while Agent Gateway stays single-region with no documented Disaster Recovery (DR). Deploy paired regional stacks behind an active router.',
+      ['ha-rt-multiregion-endpoints', 'gw-same-region', 'c-rt-no-dr-docs'],
+      'gatewayOut',
+      'resilience',
+    );
+  }
+
+  if (inputs.framework === 'llamaindex' && onRuntime) {
+    add(
+      'info',
+      'llamaindex-preview',
+      'LlamaIndex template on Agent Runtime is in Preview',
+      'Agent Runtime marks the LlamaIndex framework template as Preview, while ADK runs generally available.',
+      ['rt-fw-llamaindex-preview'],
+      undefined,
+      'deploy',
+    );
+  }
+
+  if (onRuntime && inputs.framework === 'adk') {
+    add(
+      'info',
+      'deferred-scheduling-placement',
+      'Deferred batch scheduling saves 50% only inside input.run_config',
+      'Deferred scheduling for ADK background work cuts model prices by 50%. Setting the tier outside input.run_config is silently ignored.',
+      ['sch-ga', 'sch-runtime-placement-gotcha'],
+      undefined,
+      'deploy',
     );
   }
 
   return checks.map((check, i) => ({ check, i })).sort((a, b) => LEVEL_ORDER[a.check.level] - LEVEL_ORDER[b.check.level] || a.i - b.i).map(({ check }) => check);
-
-  /**
-   * Adds the part's own override to a fix, when the user had set it to something else.
-   * @param {Fix | null} fix
-   * @param {PartId} part
-   * @param {'auto'|'on'} value
-   * @returns {Fix | null}
-   */
-  function withOverride(fix, part, value) {
-    if (!fix || d[part].override === value) return fix;
-    return { label: fix.label, patch: { ...fix.patch, ...override(part, value) } };
-  }
-
-  /**
-   * For a blocked part that no rule includes by itself: make it usable and force it in, in one step.
-   * @param {PartId} part
-   * @returns {Fix | null}
-   */
-  function unblockAndInclude(part) {
-    const fix = unblock(part, inputs);
-    if (!fix) return null;
-    return { label: `${fix.label.replace(' and allow', ', allow')} and include ${lower(part)}`, patch: { ...fix.patch, ...override(part, 'on') } };
-  }
 }
+
+/** @type {Record<PillarId, string>} */
+const PILLAR_SHORT_LABEL = {
+  deploy: 'compute',
+  identity: 'identity',
+  gateway: 'gateway',
+  guardrails: 'guardrails',
+  tools: 'tools',
+  catalog: 'catalog',
+  observe: 'observability',
+  resilience: 'resilience',
+};

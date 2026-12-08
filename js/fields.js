@@ -1,16 +1,19 @@
 // @ts-check
 /**
- * The inputs: what each one is called, its default, its limits, and how a raw value is made safe (SPEC 4.2).
+ * The v2 inputs: what each one is called, its default, its limits, and how a raw value is made safe (SPEC-v2 4.2).
  */
 import {
   ACTION_NAMES,
   CALLER_NAMES,
   CREDS_NAMES,
-  ENV_NAMES,
+  CRITICALITY_NAMES,
   FRAMEWORK_NAMES,
   MODEL_NAMES,
-  OVERRIDE_NAMES,
+  MULTI_REGION_NAMES,
   PART_NAMES,
+  PILLAR_IDS,
+  PILLAR_NAMES,
+  PILLAR_OVERRIDE_NAMES,
   SENSITIVITY_NAMES,
   capitalize,
   hostLabel,
@@ -21,11 +24,12 @@ import {
  * @typedef {import('./types.js').InputKey} InputKey
  * @typedef {import('./types.js').Field} Field
  * @typedef {import('./types.js').PartId} PartId
+ * @typedef {import('./types.js').PillarId} PillarId
  * @typedef {import('./types.js').HavePart} HavePart
  * @typedef {import('./types.js').Host} Host
  */
 
-/** The nine control services, in the order used everywhere. */
+/** The nine low-level control services, in fixed order. */
 export const PART_IDS = /** @type {readonly PartId[]} */ (
   Object.freeze(['identity', 'gatewayIn', 'gatewayOut', 'registry', 'access', 'armor', 'governance', 'auth', 'telemetry'])
 );
@@ -33,18 +37,27 @@ export const PART_IDS = /** @type {readonly PartId[]} */ (
 /** The project-level parts a platform team sets up once, in PART_IDS order. */
 export const HAVE_PARTS = /** @type {readonly HavePart[]} */ (Object.freeze(['gatewayIn', 'gatewayOut', 'armor', 'governance']));
 
-/** Parts the user can force in or out. Access rules follow the exit door, so they have no override. */
-export const OVERRIDE_PARTS = /** @type {readonly Exclude<PartId, 'access'>[]} */ (
-  Object.freeze(['identity', 'gatewayIn', 'gatewayOut', 'registry', 'armor', 'governance', 'auth', 'telemetry'])
+/** The six architectural pillars with an explicit ov_<pillar> override (deploy and resilience switch host/multiRegion directly). */
+export const OVERRIDE_PILLARS = /** @type {readonly Exclude<PillarId, 'deploy'|'resilience'>[]} */ (
+  Object.freeze(['identity', 'gateway', 'guardrails', 'tools', 'catalog', 'observe'])
 );
 
 /**
- * The input that holds a part's override, or null for access rules.
- * @param {PartId} part
+ * The input that holds a pillar's override, or null for deploy and resilience.
+ * @param {PillarId} pillar
  * @returns {InputKey | null}
  */
-export function overrideKey(part) {
-  return part === 'access' ? null : /** @type {InputKey} */ (`ov_${part}`);
+export function pillarOverrideKey(pillar) {
+  return pillar === 'deploy' || pillar === 'resilience' ? null : /** @type {InputKey} */ (`ov_${pillar}`);
+}
+
+/**
+ * Legacy helper kept for tests/tools checking low-level part keys: returns null in v2 because overrides live on pillars.
+ * @param {PartId} _part
+ * @returns {InputKey | null}
+ */
+export function overrideKey(_part) {
+  return null;
 }
 
 /** The 23 regions of fact `loc-features`, in the order of that fact. */
@@ -76,10 +89,11 @@ export const REGIONS = Object.freeze([
 
 /** @type {Readonly<Inputs>} */
 export const DEFAULT_INPUTS = Object.freeze({
+  criticality: 'tier2',
+  multiRegion: 'auto',
   framework: 'adk',
   host: 'runtime',
   region: 'us-central1',
-  env: 'production',
   callers: 'app',
   model: 'google',
   mcpServers: 2,
@@ -91,6 +105,7 @@ export const DEFAULT_INPUTS = Object.freeze({
   sensitivity: 'internal',
   actions: 'read',
   untrusted: false,
+  enableGovernance: false,
   allowPreview: true,
   vpcsc: false,
   cmek: false,
@@ -98,13 +113,11 @@ export const DEFAULT_INPUTS = Object.freeze({
   project: 'my-project',
   agent: 'my-agent',
   ov_identity: 'auto',
-  ov_gatewayIn: 'auto',
-  ov_gatewayOut: 'auto',
-  ov_registry: 'auto',
-  ov_armor: 'auto',
-  ov_governance: 'auto',
-  ov_auth: 'auto',
-  ov_telemetry: 'auto',
+  ov_gateway: 'auto',
+  ov_guardrails: 'auto',
+  ov_tools: 'auto',
+  ov_catalog: 'auto',
+  ov_observe: 'auto',
   have: /** @type {HavePart[]} */ (/** @type {unknown} */ (Object.freeze([]))),
 });
 
@@ -121,6 +134,26 @@ const HOSTS = /** @type {const} */ (['runtime', 'cloudrun', 'gke', 'other']);
 
 /** @type {Field[]} */
 const ORDINARY = [
+  {
+    key: 'criticality',
+    code: 'ct',
+    type: 'choice',
+    label: 'Criticality tier',
+    help: 'Sets target uptime, high availability (HA), disaster recovery (DR), and deferral.',
+    group: 'agent',
+    choices: choicesFrom(CRITICALITY_NAMES),
+    sources: ['c-blueprint-rpo-rto', 'c-defer-tier3'],
+  },
+  {
+    key: 'multiRegion',
+    code: 'mr',
+    type: 'choice',
+    label: 'Regional topology',
+    help: 'Single region, or active-active multi-region (automatic turns on for Tier 1).',
+    group: 'agent',
+    choices: choicesFrom(MULTI_REGION_NAMES),
+    sources: ['ha-run-multiregion-purpose', 'ha-gke-mc-gateway', 'ha-rt-multiregion-endpoints'],
+  },
   {
     key: 'framework',
     code: 'fw',
@@ -150,16 +183,6 @@ const ORDINARY = [
     group: 'agent',
     choices: REGIONS.map((region) => ({ value: region, label: region })),
     sources: ['loc-residency', 'loc-features'],
-  },
-  {
-    key: 'env',
-    code: 'e',
-    type: 'choice',
-    label: 'Stage of work',
-    help: 'Trying it out, or going to production.',
-    group: 'agent',
-    choices: choicesFrom(ENV_NAMES),
-    sources: [],
   },
   {
     key: 'callers',
@@ -272,6 +295,15 @@ const ORDINARY = [
     sources: [],
   },
   {
+    key: 'enableGovernance',
+    code: 'sg',
+    type: 'boolean',
+    label: 'Action rules (Preview)',
+    help: 'Opt in to Semantic governance policies (Preview, needs private network setup).',
+    group: 'risk',
+    sources: ['gov-preview', 'gov-gateway-vpc'],
+  },
+  {
     key: 'allowPreview',
     code: 'pv',
     type: 'boolean',
@@ -330,14 +362,14 @@ const ORDINARY = [
 ];
 
 /** @type {Field[]} */
-const OVERRIDES = OVERRIDE_PARTS.map((part) => ({
-  key: /** @type {InputKey} */ (`ov_${part}`),
-  code: `o.${part}`,
+const OVERRIDES = OVERRIDE_PILLARS.map((pillar) => ({
+  key: /** @type {InputKey} */ (`ov_${pillar}`),
+  code: `p.${pillar}`,
   type: 'choice',
-  label: PART_NAMES[part].plain,
-  help: 'Decide this control service yourself.',
+  label: PILLAR_NAMES[pillar].short,
+  help: 'Pick #1, #2, #3, or Defer for this pillar.',
   group: 'choices',
-  choices: choicesFrom(OVERRIDE_NAMES),
+  choices: choicesFrom(PILLAR_OVERRIDE_NAMES),
   sources: [],
 }));
 
@@ -353,7 +385,7 @@ const HAVE = {
   sources: ['gw-one-gateway-per-project-region'],
 };
 
-/** Thirty fields: twenty-one ordinary inputs, eight overrides, `have`. Order is the order of the URL hash. */
+/** Thirty fields: twenty-three ordinary inputs, six pillar overrides, `have`. Order is the order of the URL hash. */
 export const FIELDS = /** @type {readonly Field[]} */ (Object.freeze([...ORDINARY, ...OVERRIDES, HAVE]));
 
 /** @param {string} group */
@@ -388,7 +420,7 @@ export function fieldFor(key) {
 /**
  * Makes one raw value safe for a field. Numbers are rounded and held within the field's limits.
  * @param {Field} field
- * @param {unknown} raw  a string from the URL or a control, or an already typed value
+ * @param {unknown} raw
  * @returns {unknown}    undefined when the value cannot be used
  */
 export function coerce(field, raw) {
@@ -415,7 +447,6 @@ export function coerce(field, raw) {
       const list = typeof raw === 'string' ? raw.split('.') : Array.isArray(raw) ? raw : undefined;
       if (!list) return undefined;
       const allowed = (field.choices ?? []).map((choice) => choice.value);
-      // Unknown names are dropped; the rest come out once each, in the fixed order.
       return allowed.filter((value) => list.includes(value));
     }
     default:
@@ -463,3 +494,5 @@ export function displayValue(field, inputs) {
       return String(value);
   }
 }
+
+export { PILLAR_IDS };

@@ -1,7 +1,7 @@
 // @ts-check
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { DEFAULT_INPUTS, FIELDS, OVERRIDE_PARTS, REGIONS, overrideKey, sanitize } from '../js/fields.js';
+import { DEFAULT_INPUTS, FIELDS, OVERRIDE_PILLARS, REGIONS, pillarOverrideKey, sanitize } from '../js/fields.js';
 import { History, MERGE_WINDOW_MS, changedKeys, decodeInputs, encodeInputs, sameInputs } from '../js/store.js';
 
 /**
@@ -43,11 +43,9 @@ function randomSource(seed = 20261208) {
 function sweep() {
   /** @type {Inputs[]} */
   const all = [];
-  // One input at a time, every value.
   for (const field of FIELDS) {
     for (const value of valuesOf(field)) all.push(inputs({ [field.key]: value }));
   }
-  // Then many inputs at once.
   const random = randomSource();
   for (let round = 0; round < 400; round++) {
     /** @type {Record<string, unknown>} */
@@ -80,15 +78,17 @@ test('round trip: every link opens the plan it was copied from', () => {
   }
 });
 
-test('round trip over the sweep of SPEC 16: hosts, regions, overrides, Preview switch, frameworks', () => {
+test('round trip over the sweep: hosts, regions, pillar overrides, Preview switch, frameworks', () => {
   let count = 0;
   for (const host of /** @type {const} */ (['runtime', 'cloudrun', 'gke', 'other'])) {
     for (const region of REGIONS) {
-      for (const part of OVERRIDE_PARTS) {
-        for (const override of /** @type {const} */ (['auto', 'on', 'off'])) {
+      for (const pillar of OVERRIDE_PILLARS) {
+        const key = pillarOverrideKey(pillar);
+        assert.ok(key);
+        for (const override of /** @type {const} */ (['auto', 'opt1', 'opt2', 'opt3', 'defer'])) {
           for (const allowPreview of [true, false]) {
-            for (const framework of /** @type {const} */ (['adk', 'langgraph', 'langchain', 'llamaindex', 'ag2', 'custom'])) {
-              const state = inputs({ host, region, allowPreview, framework, [overrideKey(part)]: override });
+            for (const framework of /** @type {const} */ (['adk', 'langgraph', 'langchain', 'crewai', 'llamaindex', 'ag2', 'custom'])) {
+              const state = inputs({ host, region, allowPreview, framework, [key]: override });
               const link = encodeInputs(state);
               assert.deepEqual(decodeInputs(link), state, link);
               count++;
@@ -98,13 +98,22 @@ test('round trip over the sweep of SPEC 16: hosts, regions, overrides, Preview s
       }
     }
   }
-  assert.equal(count, 4 * 23 * 8 * 3 * 2 * 6);
+  assert.equal(count, 4 * 23 * 6 * 5 * 2 * 7);
 });
 
 test('a link holds only what differs from the defaults, in the order of the inputs', () => {
-  const state = inputs({ host: 'gke', mcpServers: 3, sensitivity: 'personal', ov_armor: 'off', have: ['gatewayOut'] });
-  assert.equal(encodeInputs(state), 'h=gke&mcp=3&s=personal&o.armor=off&hv=gatewayOut');
-  assert.deepEqual(decodeInputs('#h=gke&mcp=3&s=personal&o.armor=off&hv=gatewayOut'), state);
+  const state = inputs({
+    criticality: 'tier1',
+    multiRegion: 'multi',
+    host: 'gke',
+    mcpServers: 3,
+    sensitivity: 'personal',
+    enableGovernance: true,
+    ov_guardrails: 'opt2',
+    have: ['gatewayOut'],
+  });
+  assert.equal(encodeInputs(state), 'ct=tier1&mr=multi&h=gke&mcp=3&s=personal&sg=1&p.guardrails=opt2&hv=gatewayOut');
+  assert.deepEqual(decodeInputs('#ct=tier1&mr=multi&h=gke&mcp=3&s=personal&sg=1&p.guardrails=opt2&hv=gatewayOut'), state);
 
   const codes = FIELDS.map((field) => field.code);
   for (const other of sweep().slice(0, 200)) {
@@ -122,8 +131,16 @@ test('a link holds only what differs from the defaults, in the order of the inpu
   }
 });
 
+test('v1 hash compatibility: e=trying/production maps to criticality and o.* is ignored', () => {
+  assert.equal(decodeInputs('e=trying').criticality, 'tier3');
+  assert.equal(decodeInputs('e=production').criticality, 'tier2');
+  assert.equal(decodeInputs('e=trying&ct=tier1').criticality, 'tier1', 'explicit v2 ct overrides legacy e');
+  assert.deepEqual(decodeInputs('e=trying&o.armor=off&o.gatewayOut=on&mcp=4'), inputs({ criticality: 'tier3', mcpServers: 4 }));
+  assert.equal(decodeInputs('e=nonsense').criticality, DEFAULT_INPUTS.criticality);
+});
+
 test('switches and the set of parts already set up travel as short text', () => {
-  assert.equal(encodeInputs(inputs({ googleData: false, untrusted: true })), 'gd=0&ut=1');
+  assert.equal(encodeInputs(inputs({ googleData: false, untrusted: true, enableGovernance: true })), 'gd=0&ut=1&sg=1');
   assert.equal(encodeInputs(inputs({ have: ['gatewayIn', 'gatewayOut'] })), 'hv=gatewayIn.gatewayOut');
   assert.deepEqual(decodeInputs('hv=gatewayOut.gatewayIn').have, ['gatewayIn', 'gatewayOut']);
   assert.deepEqual(decodeInputs('hv=gatewayOut.gatewayOut.identity.nonsense').have, ['gatewayOut']);
@@ -133,12 +150,14 @@ test('bad link values fall back to the defaults without an error', () => {
   const defaults = { ...DEFAULT_INPUTS };
   for (const garbage of [
     'h=moon',
+    'ct=tier9',
+    'mr=dual',
     'mcp=abc',
     'mcp=-4',
     's=',
     'zzz=1&also=2',
-    'o.armor=maybe',
-    'o.access=off',
+    'p.guardrails=maybe',
+    'p.deploy=opt2',
     'hv=identity',
     'p=NOT A PROJECT',
     '%%%&&==&=&%E0%A4%A',
@@ -148,10 +167,9 @@ test('bad link values fall back to the defaults without an error', () => {
   ]) {
     assert.doesNotThrow(() => decodeInputs(garbage), garbage);
   }
-  assert.deepEqual(decodeInputs('h=moon&s=&zzz=1&o.armor=maybe&hv=identity&p=NOT A PROJECT'), defaults);
-  // One bad value does not spoil the good ones beside it.
+  assert.deepEqual(decodeInputs('h=moon&ct=tier9&s=&zzz=1&p.guardrails=maybe&hv=identity&p=NOT A PROJECT'), defaults);
   assert.deepEqual(decodeInputs('h=moon&s=regulated&mcp=abc&ag=4'), inputs({ sensitivity: 'regulated', otherAgents: 4 }));
-  // A number outside its range falls back to the default.
+  // Numbers outside range or non-integers fall back to the default.
   assert.equal(decodeInputs('mcp=9999').mcpServers, defaults.mcpServers);
   assert.equal(decodeInputs('mcp=-4').mcpServers, defaults.mcpServers);
   assert.equal(decodeInputs('mcp=2.5').mcpServers, defaults.mcpServers);
@@ -238,7 +256,6 @@ test('history: a pause, another field or no merge key starts a new step', () => 
   assert.equal(history.undo()?.apis, 0, 'a different field is its own step');
   history.redo();
 
-  // Example pills and fixes carry no merge key: always one step each.
   history.push(inputs({ sensitivity: 'personal' }), 'Example', '', 5000);
   history.push(inputs({ sensitivity: 'regulated' }), 'Fix', '', 5001);
   assert.equal(history.undo()?.sensitivity, 'personal');

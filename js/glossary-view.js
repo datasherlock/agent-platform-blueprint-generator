@@ -2,7 +2,7 @@
 /** Terms in plain words: the links inside running text, and the card a link opens. */
 import { h, icon } from './dom.js';
 import { TERMS, splitTerms, termFor } from './glossary.js';
-import { PART_NAMES, STATUS_WORDS, nodesOf } from './names.js';
+import { PART_NAMES, VERDICT_WORDS, nodesOf, pillarOf } from './names.js';
 import { sourceList } from './sources-view.js';
 
 /**
@@ -141,11 +141,16 @@ export function createGlossary(dialogEl, actions) {
 
   const syncPart = () => {
     const part = termFor(shown)?.part;
-    partRow.hidden = !part || !model;
-    if (!part || !model) return;
-    const decision = model.now.plan.decisions[part];
-    mark.className = `mark mark-${STATUS_CLASS[decision.status]}`;
-    partText.textContent = `${PART_NAMES[part].plain} is ${STATUS_WORDS[decision.status]} for your agent.`;
+    const node = part ? nodesOf(part)[0] : undefined;
+    const pillar = node ? pillarOf(node) : null;
+    partRow.hidden = !part || !pillar || !model;
+    if (!part || !pillar || !model) return;
+    const rec = model.now.pillars[pillar];
+    mark.className = rec.verdict === 'recommended' ? 'mark mark-needed' : 'mark mark-not-needed';
+    partText.textContent =
+      rec.verdict === 'recommended'
+        ? `${PART_NAMES[part].plain}: ${VERDICT_WORDS[rec.verdict]} (${rec.selectedOption.shortName}).`
+        : `${PART_NAMES[part].plain}: ${VERDICT_WORDS[rec.verdict]} (${rec.deferTrigger}).`;
   };
 
   /** @param {string} id */

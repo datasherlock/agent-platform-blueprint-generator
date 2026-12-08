@@ -1,6 +1,6 @@
 // @ts-check
 /**
- * Shared by the test files: a seeded random sweep over every input, the same on every run.
+ * Shared by the test files: a seeded random sweep over every v2 input, the same on every run.
  * Not a test file itself (node --test picks up *.test.js only).
  */
 import { DEFAULT_INPUTS, REGIONS } from '../js/fields.js';
@@ -8,7 +8,9 @@ import { DEFAULT_INPUTS, REGIONS } from '../js/fields.js';
 /** @typedef {import('../js/types.js').Inputs} Inputs */
 
 const HOSTS = /** @type {const} */ (['runtime', 'cloudrun', 'gke', 'other']);
-const FRAMEWORKS = /** @type {const} */ (['adk', 'langgraph', 'langchain', 'llamaindex', 'ag2', 'custom']);
+const FRAMEWORKS = /** @type {const} */ (['adk', 'langgraph', 'langchain', 'crewai', 'llamaindex', 'ag2', 'custom']);
+const CRITICALITIES = /** @type {const} */ (['tier3', 'tier2', 'tier1']);
+const MULTI_REGIONS = /** @type {const} */ (['auto', 'single', 'multi']);
 
 /** A small seeded generator, so the random sweep is the same on every run. @param {number} seed */
 export function seeded(seed) {
@@ -26,14 +28,15 @@ export function seeded(seed) {
 export function randomInputs(rnd) {
   /** @template T @param {readonly T[]} list @returns {T} */
   const pick = (list) => /** @type {T} */ (list[Math.floor(rnd() * list.length)]);
-  const ov = () => pick(/** @type {const} */ (['auto', 'auto', 'auto', 'on', 'off']));
+  const ov = () => pick(/** @type {const} */ (['auto', 'auto', 'auto', 'opt1', 'opt2', 'opt3', 'defer']));
   const small = () => pick([0, 0, 1, 2, 5]);
   return {
     ...DEFAULT_INPUTS,
+    criticality: pick(CRITICALITIES),
+    multiRegion: pick(MULTI_REGIONS),
     framework: pick(FRAMEWORKS),
     host: pick(HOSTS),
     region: pick(REGIONS),
-    env: pick(/** @type {const} */ (['trying', 'production'])),
     callers: pick(/** @type {const} */ (['app', 'ge', 'agents', 'jobs'])),
     model: pick(/** @type {const} */ (['google', 'external'])),
     mcpServers: small(),
@@ -45,18 +48,17 @@ export function randomInputs(rnd) {
     sensitivity: pick(/** @type {const} */ (['public', 'internal', 'personal', 'regulated'])),
     actions: pick(/** @type {const} */ (['read', 'write'])),
     untrusted: rnd() < 0.4,
+    enableGovernance: rnd() < 0.25,
     allowPreview: rnd() < 0.7,
     vpcsc: rnd() < 0.2,
     cmek: rnd() < 0.2,
     hipaa: rnd() < 0.2,
     ov_identity: ov(),
-    ov_gatewayIn: ov(),
-    ov_gatewayOut: ov(),
-    ov_registry: ov(),
-    ov_armor: ov(),
-    ov_governance: ov(),
-    ov_auth: ov(),
-    ov_telemetry: ov(),
+    ov_gateway: ov(),
+    ov_guardrails: ov(),
+    ov_tools: ov(),
+    ov_catalog: ov(),
+    ov_observe: ov(),
     have: /** @type {const} */ (['gatewayIn', 'gatewayOut', 'armor', 'governance']).filter(() => rnd() < 0.2),
   };
 }

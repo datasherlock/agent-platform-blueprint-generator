@@ -1,12 +1,11 @@
 // @ts-check
-/** The top bar: examples to start from, history, checking a config, sharing, the theme and the About dialog. */
-import { h, icon, setIcon } from './dom.js';
+/** The top bar: Starter Presets menu, What-If menu, history, config audit, sharing, theme, and About. */
 import { popover } from './controls.js';
-import { EXAMPLES, matchingExample } from './examples.js';
+import { h, icon, setIcon } from './dom.js';
+import { EXAMPLES, WHAT_IF_PRESETS, matchingExample } from './examples.js';
 
 /**
  * @typedef {import('./types.js').Actions} Actions
- * @typedef {import('./types.js').Inputs} Inputs
  * @typedef {import('./types.js').Model} Model
  * @typedef {import('./types.js').View} View
  * @typedef {(typeof EXAMPLES)[number]} Example
@@ -15,7 +14,7 @@ import { EXAMPLES, matchingExample } from './examples.js';
 
 /**
  * @param {Actions} actions
- * @param {Partial<Extras>} [extras]  what the bar needs beyond the shared actions
+ * @param {Partial<Extras>} [extras]
  * @returns {View & { syncTheme: (dark: boolean) => void }}
  */
 export function createToolbar(actions, extras = {}) {
@@ -23,27 +22,13 @@ export function createToolbar(actions, extras = {}) {
   const undoKey = mac ? '⌘Z' : 'Ctrl+Z';
   const redoKey = mac ? '⇧⌘Z' : 'Ctrl+Shift+Z';
 
-  // ----- examples: pills when there is room, one menu when there is not -----
+  // ----- Starter Presets menu -----
   /** @param {Example} example */
   const apply = (example) => {
     if (extras.applyExample) extras.applyExample(example);
-    else actions.change(example.patch, { label: `Example: ${example.name}`, flash: true });
+    else actions.change(example.patch, { label: `Preset: ${example.name}`, flash: true });
   };
-  const pills = EXAMPLES.map((example) =>
-    h(
-      'button',
-      {
-        type: 'button',
-        class: 'chip',
-        title: example.about,
-        'aria-pressed': 'false',
-        dataset: { example: example.id },
-        onclick: () => apply(example),
-      },
-      h('span', { text: example.name }),
-    ),
-  );
-  const menuItems = EXAMPLES.map((example) =>
+  const presetItems = EXAMPLES.map((example) =>
     h(
       'button',
       {
@@ -52,48 +37,72 @@ export function createToolbar(actions, extras = {}) {
         'aria-pressed': 'false',
         dataset: { example: example.id },
         onclick: () => {
-          menu?.close();
+          presetsMenu?.close();
           apply(example);
         },
       },
-      h(
-        'span',
-        { class: 'menu-item-text' },
-        h('span', { text: example.name }),
-        h('span', { class: 'menu-item-note', text: example.about }),
-      ),
+      h('span', { class: 'menu-item-text' }, h('span', { text: example.name }), h('span', { class: 'menu-item-note', text: example.about })),
     ),
   );
-  const menuContent = h('div', { class: 'examples-menu', role: 'group', 'aria-label': 'Start from an example agent' }, ...menuItems);
+  const presetsContent = h('div', { class: 'examples-menu', role: 'group', 'aria-label': 'Starter presets' }, ...presetItems);
   /** @type {{ close: () => void } | null} */
-  let menu = null;
-  const menuButton = h(
+  let presetsMenu = null;
+  const presetsBtn = h(
     'button',
     {
       type: 'button',
-      class: 'btn-text examples-menu-button',
+      class: 'btn-text bar-menu-btn',
       'aria-haspopup': 'dialog',
       'aria-expanded': 'false',
       title: 'Start from an example agent',
       onclick: () => {
-        if (menuButton.getAttribute('aria-expanded') === 'true') menu?.close();
-        else menu = popover(menuButton, menuContent);
+        if (presetsBtn.getAttribute('aria-expanded') === 'true') presetsMenu?.close();
+        else presetsMenu = popover(presetsBtn, presetsContent);
       },
     },
     icon('examples'),
-    h('span', { text: 'Examples' }),
+    h('span', { text: 'Presets' }),
+    icon('chevron'),
   );
-  const examples = h(
-    'div',
-    { class: 'bar-examples' },
+
+  // ----- 1-Click What-If menu -----
+  const whatIfItems = WHAT_IF_PRESETS.map((preset) =>
     h(
-      'div',
-      { class: 'examples', role: 'group', 'aria-label': 'Start from an example agent' },
-      h('span', { class: 'examples-label', text: 'Examples' }),
-      ...pills,
+      'button',
+      {
+        type: 'button',
+        class: 'menu-item',
+        onclick: () => {
+          whatIfMenu?.close();
+          actions.runWhatIf(preset.patch, preset.label);
+        },
+      },
+      icon('whatif'),
+      h('span', { class: 'menu-item-text' }, h('span', { text: preset.label }), h('span', { class: 'menu-item-note', text: preset.about })),
     ),
-    menuButton,
   );
+  const whatIfContent = h('div', { class: 'examples-menu', role: 'group', 'aria-label': 'What-If scenarios' }, ...whatIfItems);
+  /** @type {{ close: () => void } | null} */
+  let whatIfMenu = null;
+  const whatIfBtn = h(
+    'button',
+    {
+      type: 'button',
+      class: 'btn-text bar-menu-btn',
+      'aria-haspopup': 'dialog',
+      'aria-expanded': 'false',
+      title: 'Run a 1-click What-If comparison against your current plan',
+      onclick: () => {
+        if (whatIfBtn.getAttribute('aria-expanded') === 'true') whatIfMenu?.close();
+        else whatIfMenu = popover(whatIfBtn, whatIfContent);
+      },
+    },
+    icon('whatif'),
+    h('span', { text: 'What-If' }),
+    icon('chevron'),
+  );
+
+  const scenarios = h('div', { class: 'bar-examples' }, presetsBtn, whatIfBtn);
 
   // ----- history -----
   const undo = h('button', { type: 'button', class: 'icon-button', onclick: actions.undo }, icon('undo'));
@@ -118,7 +127,7 @@ export function createToolbar(actions, extras = {}) {
       class: 'icon-button',
       id: 'import-open',
       'aria-label': 'Check a config',
-      title: 'Check a config: paste a setup script or a deploy snippet and see what it sets up',
+      title: 'Check a config: paste a setup script or deploy snippet',
       onclick: actions.openImport,
     },
     icon('paste'),
@@ -131,7 +140,7 @@ export function createToolbar(actions, extras = {}) {
       type: 'button',
       class: 'icon-button',
       'aria-label': 'Copy a link to this plan',
-      title: 'Copy a link that opens this exact plan',
+      title: 'Copy a link that opens this exact architecture',
       onclick: () => {
         actions.copyLink();
         window.clearTimeout(copiedTimer);
@@ -157,12 +166,7 @@ export function createToolbar(actions, extras = {}) {
         },
       },
       icon('link'),
-      h(
-        'span',
-        { class: 'menu-item-text' },
-        h('span', { text: 'Copy link' }),
-        h('span', { class: 'menu-item-note', text: 'Opens this exact plan' }),
-      ),
+      h('span', { class: 'menu-item-text' }, h('span', { text: 'Copy link' }), h('span', { class: 'menu-item-note', text: 'Opens this exact architecture' })),
     ),
     h(
       'button',
@@ -175,12 +179,7 @@ export function createToolbar(actions, extras = {}) {
         },
       },
       icon('copy'),
-      h(
-        'span',
-        { class: 'menu-item-text' },
-        h('span', { text: 'Copy summary' }),
-        h('span', { class: 'menu-item-note', text: 'The agent, the plan and the link, as three lines' }),
-      ),
+      h('span', { class: 'menu-item-text' }, h('span', { text: 'Copy summary' }), h('span', { class: 'menu-item-note', text: 'The agent, posture and link as three lines' })),
     ),
   );
   const shareMore = h(
@@ -222,8 +221,7 @@ export function createToolbar(actions, extras = {}) {
     h('div', { class: 'bar-group' }, check, share, shareMore),
     h('div', { class: 'bar-group' }, theme, about),
   );
-  // The bar itself is in index.html; this view adds to it. `el` holds both parts so they can be placed together.
-  const el = h('div', { class: 'bar-parts', style: 'display: contents' }, examples, tools);
+  const el = h('div', { class: 'bar-parts', style: 'display: contents' }, scenarios, tools);
 
   return {
     el,
@@ -239,7 +237,7 @@ export function createToolbar(actions, extras = {}) {
       redo.title = `${redoLabel} (${redoKey})`;
       redo.setAttribute('aria-label', redoLabel);
       const match = matchingExample(model.now.inputs);
-      for (const button of [...pills, ...menuItems]) {
+      for (const button of presetItems) {
         button.setAttribute('aria-pressed', String(button.dataset.example === match));
       }
     },

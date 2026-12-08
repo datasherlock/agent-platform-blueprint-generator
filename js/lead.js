@@ -1,8 +1,7 @@
 // @ts-check
 /**
- * The band across the top: the agent as one sentence, and the answer beside it.
- * Each blank in the sentence opens the control for that input. Everything else is one click
- * away in the full list of inputs, or on the picture.
+ * The band across the top: the 7-blank agent sentence on the left,
+ * and the architectural posture, baseline/download actions, and SLA status on the right.
  */
 import { fieldView, popover } from './controls.js';
 import { h, icon, setText, tweenNumber } from './dom.js';
@@ -22,6 +21,7 @@ import { headline, sentenceParts, statusLine } from './summary.js';
 /** What each blank is called when read out, and what its pop-over is titled. */
 /** @type {Record<BlankId, string>} */
 const BLANK_TITLES = {
+  criticality: 'Agent criticality',
   framework: 'Built with',
   host: 'Where it runs',
   callers: 'Who uses it',
@@ -30,15 +30,16 @@ const BLANK_TITLES = {
   actions: 'What it can do',
 };
 
-/** The inputs edited behind each blank (SPEC 4.1). */
+/** The inputs edited behind each blank (SPEC-v2 §4.1). */
 /** @type {Record<BlankId, InputKey[]>} */
 const BLANK_KEYS = {
+  criticality: ['criticality'],
   framework: ['framework'],
-  host: ['host', 'region'],
+  host: ['host', 'region', 'multiRegion'],
   callers: ['callers'],
   destinations: ['mcpServers', 'otherAgents', 'apis', 'googleData', 'model', 'creds'],
   sensitivity: ['sensitivity'],
-  actions: ['actions', 'untrusted'],
+  actions: ['actions', 'untrusted', 'enableGovernance'],
 };
 
 const BLANK_IDS = /** @type {BlankId[]} */ (Object.keys(BLANK_KEYS));
@@ -48,7 +49,10 @@ const BLANK_IDS = /** @type {BlankId[]} */ (Object.keys(BLANK_KEYS));
  * @returns {LeadView}
  */
 export function createLead(actions) {
-  // ----- the pop-over behind each blank: built once, shown under the blank that was clicked -----
+  /** @type {Model | null} */
+  let model = null;
+
+  // ----- pop-overs behind each blank -----
   /** @type {View[]} */
   const views = [];
   /** @type {{ close: () => void } | null} */
@@ -97,7 +101,7 @@ export function createLead(actions) {
     open = popover(anchor, section);
   };
 
-  // ----- the sentence -----
+  // ----- the 7-blank sentence -----
   const sentence = h('p', { class: 'sentence' });
   let sentenceKey = '';
   /** @type {Map<BlankId, HTMLButtonElement>} */
@@ -106,7 +110,7 @@ export function createLead(actions) {
   const blankButton = (id) => {
     let button = blanks.get(id);
     if (!button) {
-      // A span, not a <button>: a button cannot break across lines, and a long blank must wrap with the sentence.
+      // A span, not a <button>: a button cannot break across lines, and long blanks must wrap cleanly.
       const made = /** @type {HTMLButtonElement} */ (
         /** @type {HTMLElement} */ (
           h('span', {
@@ -132,27 +136,29 @@ export function createLead(actions) {
   };
   const ask = h('div', { class: 'lead-ask', id: 'lead-ask', tabindex: '-1' }, h('h2', { class: 'visually-hidden', text: 'Your agent' }), sentence);
 
-  // ----- the answer -----
-  const needed = h('strong');
-  const neededRest = h('span');
-  const steps = h('strong');
-  const stepsRest = h('span');
+  // ----- posture headline + actions -----
+  const recNum = h('strong');
+  const recRest = h('span');
+  const defNum = h('strong', { class: 'headline-def-num' });
+  const defRest = h('span');
+  const subText = h('span', { class: 'headline-sub' });
   const head = h(
     'button',
     {
       type: 'button',
       class: 'headline',
-      title: 'How this plan was worked out',
+      title: 'Inspect the 8 architectural pillars and derivation',
       onclick: () => {
         actions.select(null);
         actions.setUi({ tab: 'plan', pane: 'details' });
       },
     },
-    h('span', { class: 'headline-main' }, needed, neededRest),
-    h('span', { class: 'headline-sub' }, steps, stepsRest),
+    h('span', { class: 'headline-main' }, recNum, recRest, defNum, defRest),
+    subText,
   );
   const status = h('div', { class: 'status-line' });
   let statusKey = '';
+
   const allInputs = h(
     'button',
     {
@@ -165,27 +171,127 @@ export function createLead(actions) {
     icon('tune'),
     h('span', { text: 'All inputs' }),
   );
+  const pinLabel = h('span', { text: 'Pin Baseline' });
+  const pinBtn = h(
+    'button',
+    {
+      type: 'button',
+      class: 'btn-tonal lead-pin',
+      'aria-pressed': 'false',
+      title: 'Pin current architecture as a Baseline for What-If comparison',
+      onclick: () => {
+        if (model?.baseline) actions.unpinBaseline();
+        else actions.pinBaseline();
+      },
+    },
+    icon('pin'),
+    pinLabel,
+  );
   const commands = h(
     'button',
     {
       type: 'button',
       class: 'btn lead-commands',
-      title: 'A setup script, the deploy snippet and a checklist',
+      title: 'Setup script, deploy snippet, checklist, and Architecture Brief',
       onclick: actions.openCommands,
     },
     icon('code'),
-    h('span', { text: 'Get the commands' }),
+    h('span', { text: 'Get commands' }),
   );
+
+  /** @type {{ close: () => void } | null} */
+  let dlMenu = null;
+  const dlContent = h(
+    'div',
+    { class: 'download-menu' },
+    h(
+      'button',
+      {
+        type: 'button',
+        class: 'menu-item',
+        onclick: () => {
+          dlMenu?.close();
+          actions.downloadSvg();
+        },
+      },
+      icon('image'),
+      h('span', { class: 'menu-item-text' }, h('span', { text: 'Download SVG' }), h('span', { class: 'menu-item-note', text: 'Vector diagram for slides and docs' })),
+    ),
+    h(
+      'button',
+      {
+        type: 'button',
+        class: 'menu-item',
+        onclick: () => {
+          dlMenu?.close();
+          actions.downloadPng();
+        },
+      },
+      icon('image'),
+      h('span', { class: 'menu-item-text' }, h('span', { text: 'Download PNG (2x)' }), h('span', { class: 'menu-item-note', text: 'High-resolution raster image' })),
+    ),
+    h(
+      'button',
+      {
+        type: 'button',
+        class: 'menu-item',
+        onclick: () => {
+          dlMenu?.close();
+          actions.downloadBrief();
+        },
+      },
+      icon('doc'),
+      h('span', { class: 'menu-item-text' }, h('span', { text: 'Architecture Brief (.md)' }), h('span', { class: 'menu-item-note', text: 'Full 8-pillar decision record and SLAs' })),
+    ),
+  );
+  const downloadBtn = h(
+    'button',
+    {
+      type: 'button',
+      class: 'btn-tonal lead-download',
+      'aria-haspopup': 'dialog',
+      'aria-expanded': 'false',
+      title: 'Download SVG diagram, 2x PNG, or Architecture Brief (.md)',
+      onclick: () => {
+        if (downloadBtn.getAttribute('aria-expanded') === 'true') dlMenu?.close();
+        else dlMenu = popover(downloadBtn, dlContent);
+      },
+    },
+    icon('download'),
+    h('span', { text: 'Download' }),
+    icon('chevron'),
+  );
+
+  const mobileToggleLabel = h('span', { text: 'Edit agent' });
+  let mobileOpen = false;
+  const mobileToggle = h(
+    'button',
+    {
+      type: 'button',
+      class: 'lead-mobile-toggle',
+      'aria-expanded': 'false',
+      title: 'Expand or collapse the agent sentence and status on small screens',
+      onclick: () => {
+        mobileOpen = !mobileOpen;
+        el.classList.toggle('is-mobile-open', mobileOpen);
+        mobileToggle.setAttribute('aria-expanded', String(mobileOpen));
+        setText(mobileToggleLabel, mobileOpen ? 'Done editing' : 'Edit agent');
+      },
+    },
+    icon('tune'),
+    mobileToggleLabel,
+  );
+
   const answer = h(
     'div',
     { class: 'lead-answer' },
-    h('h2', { class: 'visually-hidden', text: 'The plan' }),
+    h('h2', { class: 'visually-hidden', text: 'The architecture plan' }),
     head,
-    h('div', { class: 'lead-buttons' }, commands, allInputs),
+    h('div', { class: 'lead-buttons' }, commands, downloadBtn, allInputs, pinBtn, mobileToggle),
     status,
   );
 
-  const el = h('section', { class: 'lead', 'aria-label': 'Your agent, and the plan for it' }, ask, answer);
+  const el = h('section', { class: 'lead', 'aria-label': 'Your agent, and the prescriptive architecture for it' }, ask, answer);
 
   return {
     el,
@@ -195,10 +301,11 @@ export function createLead(actions) {
         if (BLANK_KEYS[id].some((key) => keys.includes(key))) flash(blanks.get(id));
       }
     },
-    update(model) {
-      const { now } = model;
+    update(next) {
+      model = next;
+      const { now } = next;
 
-      // Sentence. The buttons are kept, so focus and the open pop-over survive a change.
+      // Sentence
       const parts = sentenceParts(now.inputs);
       const key = parts.map((part) => `${part.blank ?? ''}|${part.text}`).join('¦');
       if (key !== sentenceKey) {
@@ -215,16 +322,19 @@ export function createLead(actions) {
       }
       for (const view of views) view.update(model);
 
-      // Answer.
+      // Headline & posture
       const answerNow = headline(now);
-      tweenNumber(needed, answerNow.needed, (n) => String(Math.round(n)));
-      setText(neededRest, ` of ${answerNow.of} control services in your plan`);
-      tweenNumber(steps, answerNow.stepsLeft, (n) => String(Math.round(n)));
-      setText(stepsRest, answerNow.stepsLeft === 1 ? ' step to set up' : ' steps to set up');
-      head.setAttribute(
-        'aria-label',
-        `${answerNow.needed} of ${answerNow.of} control services in your plan, ${answerNow.stepsLeft} ${answerNow.stepsLeft === 1 ? 'step' : 'steps'} to set up. How this plan was worked out`,
-      );
+      tweenNumber(recNum, answerNow.recommended, (n) => String(Math.round(n)));
+      setText(recRest, ' recommended · ');
+      tweenNumber(defNum, answerNow.deferred, (n) => String(Math.round(n)));
+      setText(defRest, ' deferred');
+      setText(subText, `Blueprint ${answerNow.rpoTarget} / ${answerNow.rtoTarget} (non-SLA) · ${answerNow.stepsLeft} ${answerNow.stepsLeft === 1 ? 'step' : 'steps'}`);
+      head.setAttribute('aria-label', `${answerNow.label}. Click to open the 8-pillar Plan tab.`);
+
+      const pinned = Boolean(next.baseline);
+      pinBtn.setAttribute('aria-pressed', String(pinned));
+      setText(pinLabel, pinned ? 'Pinned' : 'Pin Baseline');
+      pinBtn.title = pinned ? 'Unpin Baseline' : 'Pin current architecture as a Baseline for What-If comparison';
 
       const segments = statusLine(now);
       const nextKey = segments.map((segment) => `${segment.text}|${segment.tab ?? ''}|${segment.level ?? ''}`).join('¦');
@@ -239,7 +349,7 @@ export function createLead(actions) {
               type: 'button',
               class: `status-item${level}`,
               text: segment.text,
-              title: tab === 'checks' ? 'Open Checks' : 'Open Setup',
+              title: tab === 'checks' ? 'Open Checks' : tab === 'compare' ? 'Open Compare' : 'Open Setup',
               onclick: () => {
                 actions.select(null);
                 actions.setUi({ tab, pane: 'details' });

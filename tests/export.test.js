@@ -6,7 +6,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { DEFAULT_INPUTS, REGIONS } from '../js/fields.js';
+import { DEFAULT_INPUTS, OVERRIDE_PILLARS, PILLAR_IDS, REGIONS } from '../js/fields.js';
 import { evaluate } from '../js/model.js';
 import { buildExports, placeholdersIn, HEREDOC_END } from '../js/export.js';
 import { sentenceText } from '../js/summary.js';
@@ -32,27 +32,27 @@ function exportsFor(patch = {}, skipDone = true) {
     assert.ok(found, `export ${id}`);
     return found;
   };
-  return { evaluation, exports, script: get('script'), deploy: get('deploy'), checklist: get('checklist') };
+  return { evaluation, exports, script: get('script'), deploy: get('deploy'), checklist: get('checklist'), brief: get('brief') };
 }
 
 /** @type {Partial<Inputs>} */
 const EVERYTHING = {
+  criticality: 'tier2',
   sensitivity: 'regulated',
   untrusted: true,
   actions: 'write',
+  enableGovernance: true,
   creds: 'own',
   model: 'external',
   otherAgents: 1,
   apis: 2,
   privateDest: true,
   cmek: true,
-  ov_governance: 'on',
-  ov_gatewayIn: 'on',
 };
 
-/** The "Customer-facing agent" example of SPEC 4.4, with action rules included. @type {Partial<Inputs>} */
+/** The "Customer-facing agent" preset, with action rules enabled. @type {Partial<Inputs>} */
 const CUSTOMER = {
-  env: 'production',
+  criticality: 'tier2',
   callers: 'app',
   mcpServers: 3,
   otherAgents: 0,
@@ -63,7 +63,7 @@ const CUSTOMER = {
   sensitivity: 'personal',
   actions: 'write',
   untrusted: true,
-  ov_governance: 'on',
+  enableGovernance: true,
 };
 
 /** @returns {Partial<Inputs>[]} */
@@ -71,17 +71,21 @@ function sweep() {
   /** @type {Partial<Inputs>[]} */
   const out = [{}, EVERYTHING, CUSTOMER, { ...EVERYTHING, callers: 'ge' }, { ...EVERYTHING, creds: 'user' }];
   for (const host of /** @type {const} */ (['runtime', 'cloudrun', 'gke', 'other'])) {
-    for (const framework of /** @type {const} */ (['adk', 'langgraph', 'langchain', 'llamaindex', 'ag2', 'custom'])) {
+    for (const framework of /** @type {const} */ (['adk', 'langgraph', 'langchain', 'crewai', 'llamaindex', 'ag2', 'custom'])) {
       out.push({ host, framework });
       out.push({ ...EVERYTHING, host, framework });
-      out.push({ host, framework, env: 'trying', mcpServers: 0, googleData: false });
-      out.push({ ...EVERYTHING, host, framework, callers: 'ge', have: ['gatewayIn', 'gatewayOut', 'armor', 'governance'] });
+      out.push({ host, framework, criticality: 'tier3', mcpServers: 0, googleData: false });
+      out.push({ ...EVERYTHING, host, framework, criticality: 'tier1', callers: 'ge', have: ['gatewayIn', 'gatewayOut', 'armor', 'governance'] });
     }
   }
-  for (const part of ['identity', 'gatewayIn', 'gatewayOut', 'registry', 'armor', 'governance', 'auth', 'telemetry']) {
-    out.push({ [`ov_${part}`]: 'on' });
-    out.push({ ...EVERYTHING, [`ov_${part}`]: 'off' });
+  for (const pillar of OVERRIDE_PILLARS) {
+    for (const choice of /** @type {const} */ (['opt1', 'opt2', 'opt3', 'defer'])) {
+      out.push({ [`ov_${pillar}`]: choice });
+      out.push({ ...EVERYTHING, [`ov_${pillar}`]: choice });
+    }
   }
+  out.push({ host: 'cloudrun', ov_gateway: 'opt3', allowPreview: true });
+  out.push({ host: 'gke', ov_gateway: 'opt3', allowPreview: true });
   for (const region of REGIONS) out.push({ ...EVERYTHING, region });
   return out;
 }
@@ -108,22 +112,23 @@ function stepTitles(script) {
   return [...script.matchAll(/^# Step (\d+) of (\d+): (.*)$/gm)].map((match) => ({ n: Number(match[1]), of: Number(match[2]), title: match[3] ?? '' }));
 }
 
-test('three exports: Script, Deploy snippet, Checklist', () => {
+test('four exports: Script, Deploy snippet, Checklist, Architecture Brief', () => {
   const { exports } = exportsFor();
   assert.deepEqual(exports.map((item) => [item.id, item.label, item.language]), [
     ['script', 'Script', 'bash'],
     ['deploy', 'Deploy snippet', 'python'],
     ['checklist', 'Checklist', 'markdown'],
+    ['brief', 'Architecture Brief', 'markdown'],
   ]);
 });
 
-test('the default script has the ten steps of SPEC 10.1 in order, and its header', () => {
+test('the default script has the default steps in order, and its header', () => {
   const { script, evaluation } = exportsFor();
   const titles = stepTitles(script.code);
-  assert.equal(titles.length, 10);
+  assert.equal(titles.length, evaluation.steps.length);
   assert.deepEqual(titles.map((item) => item.title), evaluation.steps.map((step) => step.title));
-  assert.deepEqual(titles.map((item) => item.n), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
-  assert.ok(titles.every((item) => item.of === 10));
+  assert.deepEqual(titles.map((item) => item.n), evaluation.steps.map((_, i) => i + 1));
+  assert.ok(titles.every((item) => item.of === evaluation.steps.length));
   const head = script.code.split('\n\n')[0] ?? '';
   assert.ok(head.includes('# Agent Control Plane Planner: setup script'));
   assert.ok(head.includes(`# Checked against Google Cloud documentation on ${CHECKED_ON}.`));
@@ -180,7 +185,7 @@ test('the placeholder list at the top equals the placeholders in the body', () =
 });
 
 test('project, region and agent are substituted', () => {
-  const { script, deploy, checklist } = exportsFor({ project: 'acme-prod-1', region: 'europe-west1', agent: 'helper' });
+  const { script, deploy, checklist, brief } = exportsFor({ project: 'acme-prod-1', region: 'europe-west1', agent: 'helper' });
   assert.ok(script.code.includes('PROJECT="acme-prod-1"\nREGION="europe-west1"\nAGENT="helper"\n'));
   assert.ok(script.code.includes('--project=${PROJECT}'));
   assert.ok(script.code.includes('name: ${AGENT}-egress'));
@@ -188,14 +193,15 @@ test('project, region and agent are substituted', () => {
   assert.ok(deploy.code.includes('agentplatform.Client(project="acme-prod-1", location="europe-west1")'));
   assert.ok(deploy.code.includes('"projects/acme-prod-1/locations/europe-west1/agentGateways/helper-egress"'));
   assert.ok(checklist.code.includes(URL));
+  assert.ok(brief.code.includes(URL));
 });
 
-test('no `undefined` in any output across the sweep', () => {
+test('no `undefined`, `NaN`, or em-dash in any output across the sweep', () => {
   for (const patch of sweep()) {
     for (const skipDone of [true, false]) {
       for (const item of exportsFor(patch, skipDone).exports) {
         assert.ok(item.code.length > 0);
-        assert.ok(!/undefined|\[object |NaN/.test(item.code), `${item.id} ${JSON.stringify(patch)}`);
+        assert.ok(!/undefined|\[object |NaN|—/.test(item.code), `${item.id} ${JSON.stringify(patch)}`);
       }
     }
   }
@@ -249,10 +255,10 @@ test('watch-only first, enforce last', () => {
     const { script } = exportsFor(patch);
     const watch = script.code.indexOf('iamEnforcementMode: "DRY_RUN"');
     const verify = script.code.indexOf(': Check that it works');
-    const enforce = script.code.indexOf(': Switch the exit door from watch-only to enforcing');
+    const enforce = script.code.indexOf(': Switch the egress gateway from watch-only to enforcing');
     assert.ok(watch > 0 && watch < verify && verify < enforce);
     assert.ok(!script.code.slice(enforce).includes('DRY_RUN'));
-    assert.equal(stepTitles(script.code).at(-1)?.title, 'Switch the exit door from watch-only to enforcing');
+    assert.equal(stepTitles(script.code).at(-1)?.title, 'Switch the egress gateway from watch-only to enforcing');
   }
 });
 
@@ -264,8 +270,10 @@ test('Python steps in the script are comments; the deploy snippet holds the call
   assert.ok(deploy.code.includes('"identity_type": types.IdentityType.AGENT_IDENTITY,'));
   assert.ok(deploy.code.includes('"agent_to_anywhere_config"'));
   assert.ok(deploy.code.includes('"GOOGLE_CLOUD_AGENT_ENGINE_ENABLE_TELEMETRY": "true",'));
-  assert.ok(!deploy.code.includes('client_to_agent_config'));
-  const trying = exportsFor({ env: 'trying', mcpServers: 0, ov_telemetry: 'off' }).deploy.code;
+  assert.ok(deploy.code.includes('client_to_agent_config'));
+  const jobsOnly = exportsFor({ callers: 'jobs' }).deploy.code;
+  assert.ok(jobsOnly.includes('"agent_to_anywhere_config"') && !jobsOnly.includes('client_to_agent_config'));
+  const trying = exportsFor({ criticality: 'tier3', mcpServers: 0, ov_identity: 'defer', ov_observe: 'defer' }).deploy.code;
   assert.ok(!trying.includes('identity_type') && !trying.includes('agent_gateway_config') && !trying.includes('env_vars'));
   const langchain = exportsFor({ framework: 'langchain' });
   assert.ok(langchain.deploy.code.includes('enable_tracing=True'));
@@ -285,9 +293,9 @@ test('the deploy snippet is valid Python on Agent Runtime', { skip: hasPython ? 
   }
 });
 
-test('other hosts: the deploy snippet is the documented flag or annotation, or a link', () => {
-  const run = exportsFor({ host: 'cloudrun' });
-  assert.ok(/--identity-type=agent-identity/.test(run.deploy.code) || /follow the set-up page/.test(run.deploy.code));
+test('other hosts: the deploy snippet is the documented flag, command, or link', () => {
+  const run = exportsFor({ host: 'cloudrun', criticality: 'tier1' });
+  assert.ok(run.deploy.code.includes('gcloud run deploy'));
   assert.ok(run.script.code.includes('This tool gives full commands for Agent Runtime only.'));
   const gke = exportsFor({ host: 'gke' });
   assert.ok(/iam\.gke\.io\/spiffe-identity-type: agent-identity/.test(gke.deploy.code) || /follow the set-up page/.test(gke.deploy.code));
@@ -297,28 +305,84 @@ test('other hosts: the deploy snippet is the documented flag or annotation, or a
   }
 });
 
-test('the checklist: sentence, nine control services, steps as task boxes, Terraform names, warnings, link', () => {
+test('the checklist: sentence, 8 pillars, zero "optional", steps as task boxes, Terraform names, warnings, link', () => {
   const { checklist, evaluation } = exportsFor();
   const text = checklist.code;
   assert.ok(text.includes(sentenceText(evaluation.inputs)));
-  assert.ok(text.includes('## Control services: 5 of 9 in the plan'));
-  assert.equal((text.match(/^- \*\*.+\*\* \(.+\): (in the plan|optional|not needed|not available here)\. /gm) ?? []).length, 9);
+  assert.ok(text.includes('## Architectural Pillars:'));
+  const pillarsSection = text.split('## Steps')[0] ?? '';
+  assert.ok(!/: optional\b/i.test(pillarsSection), 'no "optional" verdict in pillar summary');
+  assert.equal((pillarsSection.match(/^- \*\*.+\*\*: (Recommended: |Defer until )/gm) ?? []).length, 8);
   const boxes = text.match(/^\d+\. \[ \] \*\*.+\*\*/gm) ?? [];
-  assert.equal(boxes.length, 10);
+  assert.equal(boxes.length, evaluation.steps.length);
   assert.ok(text.includes('1. [ ] **Switch on the services** (once for the project)'));
   assert.ok(text.includes('   Source: <https://docs.cloud.google.com/'));
   assert.ok(text.includes('   Terraform: `google_network_services_agent_gateway`, `google_network_services_authz_extension`, `google_network_security_authz_policy`'));
   assert.ok(text.includes('   Terraform: `google_vertex_ai_reasoning_engine`'));
   assert.ok(text.includes('## Warnings'));
   assert.ok(text.includes(`Plan: <${URL}>`));
-  const warned = exportsFor({ ...EVERYTHING, ov_identity: 'off' });
+  const warned = exportsFor({ ...EVERYTHING, ov_identity: 'defer' });
   const wanted = warned.evaluation.checks.filter((check) => check.level !== 'info');
   assert.ok(wanted.length > 0);
   for (const check of wanted) assert.ok(warned.checklist.code.includes(`**${check.title.replace(/[.:]$/, '')}**`));
   const done = exportsFor({ ...EVERYTHING, have: ['gatewayOut'] });
-  assert.ok(done.checklist.code.includes('- [x] Create the exit door, watch-only'));
+  assert.ok(done.checklist.code.includes('- [x] Create the egress gateway, watch-only'));
   const kept = exportsFor({ ...EVERYTHING, have: ['gatewayOut'] }, false);
-  assert.match(kept.checklist.code, /\d+\. \[x\] \*\*Create the exit door, watch-only\*\* \(once for the project, already set up\)/);
+  assert.match(kept.checklist.code, /\d+\. \[x\] \*\*Create the egress gateway, watch-only\*\* \(once for the project, already set up\)/);
+});
+
+test('the Architecture Brief: executive summary, clickable citations, compensating HA/DR, Enterprise Operating Model, References', () => {
+  const patches = [
+    {},
+    { host: 'runtime', criticality: 'tier1' },
+    { host: 'cloudrun', criticality: 'tier1', framework: 'langgraph' },
+    { host: 'other', creds: 'own', actions: 'write', callers: 'jobs' },
+  ];
+  for (const patch of patches) {
+    const { brief, evaluation } = exportsFor(patch);
+    const text = brief.code;
+    assert.ok(text.includes('# Agent Control Plane Planner: Architecture Brief'));
+    assert.ok(text.includes('## Executive Summary'));
+    assert.ok(text.includes('## Blueprint RPO/RTO vs Verified Google Cloud SLAs'));
+    assert.ok(text.includes(evaluation.resilience.haLabel));
+    assert.ok(text.includes(evaluation.resilience.rpoTarget));
+    assert.ok(text.includes(evaluation.resilience.rtoTarget));
+    assert.ok(text.includes(evaluation.resilience.blueprintNote));
+    assert.ok(text.includes(evaluation.resilience.verifiedSla));
+    assert.equal(text.includes('## Compensating HA/DR Pattern'), evaluation.resilience.haMode === 'customer-engineered');
+    assert.ok(text.includes('## Architectural Pillars (8 Pillars and Ranked Alternatives)'));
+    assert.ok(text.includes('### Why / When / When Not by Pillar'));
+    for (const pillar of PILLAR_IDS) {
+      const rec = evaluation.pillars[pillar];
+      assert.ok(text.includes(rec.title), pillar);
+      assert.ok(text.includes(rec.selectedOption.name), pillar);
+      assert.ok(text.includes(rec.guide.provides), pillar);
+      assert.ok(text.includes(rec.guide.whenToUse), pillar);
+      assert.ok(text.includes(rec.guide.whenNotToUse), pillar);
+    }
+    assert.ok(text.includes('## Enterprise Readiness & Operating Model'));
+    for (const heading of [
+      '### 1. Landing Zone & Multi-Project Isolation',
+      '### 2. State, Data Governance, Sandboxes & Compliance',
+      '### 3. FinOps & Token Governance',
+      '### 4. SDLC, CI/CD & IaC Coverage',
+      '### 5. Operational Resilience, HITL & Incident Response',
+      '### 6. Portability & Multi-Cloud Governance',
+    ]) {
+      assert.ok(text.includes(heading), heading);
+    }
+    assert.ok(text.includes('Grounding & Data Access Pattern'));
+    assert.ok(text.includes('## Active Checks'));
+    assert.ok(text.includes('## Setup Steps'));
+    assert.ok(text.includes('## References'));
+    assert.match(text, /\[[^\]]+\]\(https:\/\/[^)]+\)/, 'brief renders clickable markdown doc citations');
+    assert.ok(
+      !/`(?:rt|gw|arm|uap|id|gov|reg|am|obs|eval|ha|alt|ses|mem|sb|tok|sch|gwh|mcp|dry|c)-[a-z0-9-]+`/.test(text),
+      'brief does not expose raw internal fact or convention IDs',
+    );
+    assert.ok(text.includes(`Plan: <${URL}>`));
+    assert.ok(!/—/.test(text), 'no em-dash in brief');
+  }
 });
 
 test('placeholdersIn finds each <PLACEHOLDER> once, in order', () => {

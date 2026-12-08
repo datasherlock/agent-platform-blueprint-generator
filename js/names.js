@@ -1,12 +1,17 @@
 // @ts-check
 /**
- * Every name and fixed word the engine, the checks, the steps, the summary and the views share (SPEC 2).
- * Plain name first, product name second. No rule lives here.
+ * Every name and fixed word shared across the v2 engine, pillars, checks, steps, summary and views.
+ * Plain English first, product name second. No decision rule lives here.
  */
 
 /**
+ * @typedef {import('./types.js').PillarId} PillarId
+ * @typedef {import('./types.js').PillarVerdict} PillarVerdict
+ * @typedef {import('./types.js').PillarOverride} PillarOverride
+ * @typedef {import('./types.js').Criticality} Criticality
+ * @typedef {import('./types.js').MultiRegionMode} MultiRegionMode
  * @typedef {import('./types.js').PartId} PartId
- * @typedef {import('./types.js').NodeId} NodeId
+ * @typedef {import('./types.js').SvgNodeId} SvgNodeId
  * @typedef {import('./types.js').Host} Host
  * @typedef {import('./types.js').Framework} Framework
  * @typedef {import('./types.js').Callers} Callers
@@ -16,7 +21,6 @@
  * @typedef {import('./types.js').Stage} Stage
  * @typedef {import('./types.js').Mark} Mark
  * @typedef {import('./types.js').Level} Level
- * @typedef {import('./types.js').Override} Override
  * @typedef {import('./types.js').DestKind} DestKind
  * @typedef {import('./types.js').SourceId} SourceId
  */
@@ -48,6 +52,105 @@ export const PRODUCT = {
   hipaa: 'HIPAA',
   sessions: 'Sessions',
   memoryBank: 'Memory Bank',
+  apigee: 'Apigee',
+  secretManager: 'Secret Manager',
+  cloudArmor: 'Google Cloud Armor',
+  swp: 'Secure Web Proxy',
+  alb: 'Application Load Balancer',
+  wif: 'Workload Identity Federation',
+};
+
+/** The eight architectural pillars in presentation order. */
+export const PILLAR_IDS = /** @type {readonly PillarId[]} */ (
+  Object.freeze(['deploy', 'identity', 'gateway', 'guardrails', 'tools', 'catalog', 'observe', 'resilience'])
+);
+
+/** @type {Readonly<Record<PillarId, { title: string, short: string, layer: string, line: string }>>} */
+export const PILLAR_NAMES = {
+  deploy: {
+    title: 'Deploy and Runtime',
+    short: 'Compute',
+    layer: 'Compute & Runtime',
+    line: 'Where the agent executes and scales.',
+  },
+  identity: {
+    title: 'Identity and Credentials',
+    short: 'Identity',
+    layer: 'Identity & Secrets',
+    line: 'How the agent proves who it is and reads outside credentials.',
+  },
+  gateway: {
+    title: 'Gateway and Network',
+    short: 'Gateway',
+    layer: 'Edge & Egress Control',
+    line: 'Checkpoints that govern incoming requests and outbound calls.',
+  },
+  guardrails: {
+    title: 'Guardrails and Policy',
+    short: 'Guardrails',
+    layer: 'Safety & Governance',
+    line: 'Filters for prompt attacks, leaked data, and business rules.',
+  },
+  tools: {
+    title: 'Tools and Protocols',
+    short: 'Tools',
+    layer: 'Tools & Integration',
+    line: 'How the agent connects to tool servers (MCP) and agent-to-agent (A2A) peers.',
+  },
+  catalog: {
+    title: 'Catalog and Discovery',
+    short: 'Catalog',
+    layer: 'Discovery & Inventory',
+    line: 'The approved directory of agents, tool servers, and endpoints.',
+  },
+  observe: {
+    title: 'Observe and Evaluate',
+    short: 'Observe',
+    layer: 'Telemetry & Quality',
+    line: 'Traces, logs, measurements, and quality checks.',
+  },
+  resilience: {
+    title: 'Resilience, HA and DR',
+    short: 'HA and DR',
+    layer: 'Availability & Recovery',
+    line: 'High availability (HA), disaster recovery (DR), and Service Level Agreement (SLA) posture.',
+  },
+};
+
+/** @type {Readonly<Record<Criticality, string>>} */
+export const CRITICALITY_NAMES = {
+  tier3: 'Tier 3 (prototype)',
+  tier2: 'Tier 2 (business-operational)',
+  tier1: 'Tier 1 (mission-critical)',
+};
+
+/** @type {Readonly<Record<Criticality, string>>} */
+export const CRITICALITY_SHORT = {
+  tier3: 'Tier 3 (Prototype)',
+  tier2: 'Tier 2 (Business)',
+  tier1: 'Tier 1 (Mission-Critical)',
+};
+
+/** @type {Readonly<Record<MultiRegionMode, string>>} */
+export const MULTI_REGION_NAMES = {
+  auto: 'Automatic (by criticality)',
+  single: 'Single region',
+  multi: 'Multi-region',
+};
+
+/** @type {Readonly<Record<PillarVerdict, string>>} */
+export const VERDICT_WORDS = {
+  recommended: 'Recommended',
+  defer: 'Defer',
+};
+
+/** @type {Readonly<Record<PillarOverride, string>>} */
+export const PILLAR_OVERRIDE_NAMES = {
+  auto: 'Automatic (#1)',
+  opt1: 'Option #1',
+  opt2: 'Option #2',
+  opt3: 'Option #3',
+  defer: 'Defer',
 };
 
 /** @type {Readonly<Record<PartId, { plain: string, product: string, line: string, sources: SourceId[] }>>} */
@@ -59,13 +162,13 @@ export const PART_NAMES = {
     sources: ['id-own-id', 'id-least-access'],
   },
   gatewayIn: {
-    plain: 'Front door',
+    plain: 'Ingress gateway',
     product: 'Agent Gateway (Client-to-Agent)',
-    line: 'A checkpoint for requests coming in to the agent. Content screening can be attached to it.',
+    line: 'A checkpoint for requests coming in to the agent. Model Armor screening can be attached to it.',
     sources: ['gw-door', 'gw-both-ways', 'az-ingress-one-policy'],
   },
   gatewayOut: {
-    plain: 'Exit door',
+    plain: 'Egress gateway',
     product: 'Agent Gateway (Agent-to-Anywhere)',
     line: 'A checkpoint for everything the agent calls, its AI model included.',
     sources: ['gw-door', 'gw-both-ways', 'gw-outbound'],
@@ -114,41 +217,36 @@ export const PART_NAMES = {
  */
 export const PART_IN_SENTENCE = {
   identity: 'its own identity',
-  gatewayIn: 'the front door',
-  gatewayOut: 'the exit door',
+  gatewayIn: 'the ingress gateway',
+  gatewayOut: 'the egress gateway',
   registry: 'the approved list',
   access: 'access rules',
-  armor: 'content screening',
+  armor: 'Model Armor screening',
   governance: 'action rules',
   auth: 'the credentials vault',
   telemetry: 'activity records',
 };
 
-/** @type {Readonly<Record<NodeId, { plain: string, product?: string, line?: string }>>} */
+/** @type {Readonly<Record<SvgNodeId, { plain: string, product?: string, line?: string }>>} */
 export const NODE_NAMES = {
   caller: { plain: 'Caller', line: 'Who or what sends the agent a request.' },
-  agent: { plain: 'Agent', line: 'Your code and its AI model, running in its host.' },
-  identity: PART_NAMES.identity,
-  auth: PART_NAMES.auth,
-  gatewayIn: PART_NAMES.gatewayIn,
-  armorIn: { ...PART_NAMES.armor, line: 'Screening attached to the front door: it reads messages from callers and the replies.' },
-  gatewayOut: PART_NAMES.gatewayOut,
-  access: PART_NAMES.access,
-  registry: PART_NAMES.registry,
-  armorOut: { ...PART_NAMES.armor, line: 'Screening attached to the exit door: it reads some of the calls the agent makes.' },
-  governance: PART_NAMES.governance,
-  telemetry: PART_NAMES.telemetry,
+  deploy: { plain: PILLAR_NAMES.deploy.title, line: PILLAR_NAMES.deploy.line },
+  identity: { plain: PILLAR_NAMES.identity.title, line: PILLAR_NAMES.identity.line },
+  gateway: { plain: PILLAR_NAMES.gateway.title, line: PILLAR_NAMES.gateway.line },
+  guardrails: { plain: PILLAR_NAMES.guardrails.title, line: PILLAR_NAMES.guardrails.line },
+  tools: { plain: PILLAR_NAMES.tools.title, line: PILLAR_NAMES.tools.line },
+  catalog: { plain: PILLAR_NAMES.catalog.title, line: PILLAR_NAMES.catalog.line },
+  observe: { plain: PILLAR_NAMES.observe.title, line: PILLAR_NAMES.observe.line },
+  resilience: { plain: PILLAR_NAMES.resilience.title, line: PILLAR_NAMES.resilience.line },
   'dest:model': { plain: 'AI model', line: 'The model the agent sends each request to.' },
   'dest:mcp': { plain: 'Tool servers', product: 'MCP servers', line: 'Tool servers (MCP servers) the agent calls.' },
   'dest:agent': { plain: 'Other agents', line: 'Other agents this agent calls.' },
   'dest:api': { plain: 'Outside APIs', line: 'Outside APIs and services the agent calls directly.' },
   'dest:google': { plain: 'Google Cloud data', line: 'BigQuery, Cloud Storage and the like.' },
-  'dest:platform': { plain: 'Google services the agent itself needs', line: 'Addresses the agent calls to start and to run.' },
-  'dest:blocked': { plain: 'Anything else: blocked', line: 'Every destination no access rule allows.' },
 };
 
 /**
- * `product` is empty where the plain name is all there is (Kubernetes outside Google Cloud).
+ * `product` is empty where the plain name is all there is.
  * Use `hostLabel` for the text of the sentence blank.
  * @type {Readonly<Record<Host, { plain: string, product: string }>>}
  */
@@ -156,20 +254,25 @@ export const HOST_NAMES = {
   runtime: { plain: "Google's managed service", product: 'Agent Runtime' },
   cloudrun: { plain: 'serverless containers', product: 'Cloud Run' },
   gke: { plain: 'our Kubernetes cluster on Google Cloud', product: 'GKE' },
-  other: { plain: 'Kubernetes outside Google Cloud', product: '' },
+  other: { plain: 'outside Google Cloud', product: '' },
 };
 
 /**
- * "Google's managed service (Agent Runtime)", "Kubernetes outside Google Cloud".
+ * "Google's managed service (Agent Runtime)", "outside Google Cloud".
  * @param {Host} host
+ * @param {boolean} [multiRegionActive]
  */
-export function hostLabel(host) {
+export function hostLabel(host, multiRegionActive = false) {
   const { plain, product } = HOST_NAMES[host];
-  return product ? `${plain} (${product})` : plain;
+  const base = product ? `${plain} (${product})` : plain;
+  if (!multiRegionActive) return base;
+  if (host === 'cloudrun') return 'Cloud Run (multi-region)';
+  if (host === 'gke') return 'GKE (multi-cluster)';
+  return base;
 }
 
 /**
- * The short name used inside a reason: "Agent Runtime", "Cloud Run", "GKE", "Kubernetes outside Google Cloud".
+ * The short name used inside a reason: "Agent Runtime", "Cloud Run", "GKE", "outside Google Cloud".
  * @param {Host} host
  */
 export function hostShort(host) {
@@ -182,20 +285,22 @@ export const FRAMEWORK_NAMES = {
   adk: "Google's agent kit (ADK)",
   langgraph: 'LangGraph',
   langchain: 'LangChain',
+  crewai: 'CrewAI',
   llamaindex: 'LlamaIndex',
   ag2: 'AG2',
-  custom: 'our own code',
+  custom: 'custom code',
 };
 
-/** The short form for the agent box in the picture: "ADK", "LangGraph", "own code". */
+/** The short form for the diagram: "ADK", "LangGraph", "custom". */
 /** @type {Readonly<Record<Framework, string>>} */
 export const FRAMEWORK_SHORT = {
   adk: 'ADK',
   langgraph: 'LangGraph',
   langchain: 'LangChain',
+  crewai: 'CrewAI',
   llamaindex: 'LlamaIndex',
   ag2: 'AG2',
-  custom: 'own code',
+  custom: 'custom',
 };
 
 /** @type {Readonly<Record<Callers, string>>} */
@@ -232,10 +337,7 @@ export const MODEL_NAMES = { google: 'a model on the platform', external: 'an ou
 /** @type {Readonly<Record<'none'|'own'|'user', string>>} */
 export const CREDS_NAMES = { none: 'none needed', own: 'with its own keys', user: 'as the person who asked' };
 
-/** @type {Readonly<Record<'trying'|'production', string>>} */
-export const ENV_NAMES = { trying: 'trying it out', production: 'going to production' };
-
-/** @type {Readonly<Record<Override, string>>} */
+/** @type {Readonly<Record<'auto'|'on'|'off', string>>} */
 export const OVERRIDE_NAMES = { auto: 'Automatic', on: 'Include', off: 'Leave out' };
 
 /** @type {Readonly<Record<Status, string>>} */
@@ -270,7 +372,7 @@ export const MARK_WORDS = {
   na: 'does not apply',
 };
 
-/** The three cover columns of a destination row (SPEC 5.6). */
+/** The three cover columns of a destination row. */
 /** @type {Readonly<Record<'allowed'|'screened'|'judged', { head: string, part: PartId }>>} */
 export const COVER_NAMES = {
   allowed: { head: 'allowed', part: 'access' },
@@ -288,57 +390,75 @@ export const LEVEL_WORDS = {
 /** The heading over a source of kind 'none'. */
 export const NOT_IN_DOCS = 'Not in the documentation';
 
-/** @type {Readonly<Record<DestKind, NodeId>>} */
-export const DEST_NODES = {
+/** @type {Readonly<Record<DestKind, SvgNodeId>>} */
+export const DEST_NODES = /** @type {any} */ ({
   model: 'dest:model',
   mcp: 'dest:mcp',
   agent: 'dest:agent',
   api: 'dest:api',
   google: 'dest:google',
-  platform: 'dest:platform',
-  blocked: 'dest:blocked',
-};
+  platform: 'dest:google',
+  blocked: 'dest:model',
+});
 
-/** @type {Readonly<Record<NodeId, PartId | null>>} */
-const NODE_PARTS = {
-  caller: null,
-  agent: null,
-  identity: 'identity',
-  auth: 'auth',
-  gatewayIn: 'gatewayIn',
-  armorIn: 'armor',
-  gatewayOut: 'gatewayOut',
-  access: 'access',
-  registry: 'registry',
-  armorOut: 'armor',
-  governance: 'governance',
-  telemetry: 'telemetry',
-  'dest:model': null,
-  'dest:mcp': null,
-  'dest:agent': null,
-  'dest:api': null,
-  'dest:google': null,
-  'dest:platform': null,
-  'dest:blocked': null,
-};
-
-/** Every node that can be selected, in drawing order. */
-export const NODE_IDS = /** @type {readonly NodeId[]} */ (Object.keys(NODE_PARTS));
+/** Every SVG node that can be selected, in drawing order. */
+export const SVG_NODE_IDS = /** @type {readonly SvgNodeId[]} */ (Object.freeze(Object.keys(NODE_NAMES)));
+export const NODE_IDS = SVG_NODE_IDS;
 
 /**
- * @param {NodeId} node
- * @returns {PartId | null}
+ * Maps an SvgNodeId to the PillarId it opens in Explain, or null for caller/destinations.
+ * @param {SvgNodeId} node
+ * @returns {PillarId | null}
  */
-export function partOf(node) {
-  return NODE_PARTS[node] ?? null;
+export function pillarOf(node) {
+  return PILLAR_IDS.includes(/** @type {PillarId} */ (node)) ? /** @type {PillarId} */ (node) : null;
 }
 
 /**
+ * Legacy helper mapping a primary SVG node to a representative PartId.
+ * @param {SvgNodeId} node
+ * @returns {PartId | null}
+ */
+export function partOf(node) {
+  switch (node) {
+    case 'identity':
+      return 'identity';
+    case 'gateway':
+      return 'gatewayOut';
+    case 'guardrails':
+      return 'armor';
+    case 'tools':
+    case 'catalog':
+      return 'registry';
+    case 'observe':
+      return 'telemetry';
+    default:
+      return null;
+  }
+}
+
+/**
+ * Maps a low-level PartId to its v2 SVG pillar node.
  * @param {PartId} part
- * @returns {NodeId[]}  armor gives ['armorIn', 'armorOut']
+ * @returns {SvgNodeId[]}
  */
 export function nodesOf(part) {
-  return NODE_IDS.filter((node) => NODE_PARTS[node] === part);
+  switch (part) {
+    case 'identity':
+    case 'auth':
+      return ['identity'];
+    case 'gatewayIn':
+    case 'gatewayOut':
+    case 'access':
+      return ['gateway'];
+    case 'armor':
+    case 'governance':
+      return ['guardrails'];
+    case 'registry':
+      return ['catalog'];
+    case 'telemetry':
+      return ['observe'];
+  }
 }
 
 /**

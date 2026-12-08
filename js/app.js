@@ -1,11 +1,14 @@
 // @ts-check
-/** Wires state, views and browser features together. */
+/** Wires state, baseline/What-If comparison, client-side downloads, views, and browser features together. */
+import { downloadBrief, downloadPng, downloadSvg } from './diagram-export.js';
 import { h, readStored, reducedMotion, writeStored } from './dom.js';
+import { coupledDefaults } from './examples.js';
+import { buildExports } from './export.js';
 import { DEFAULT_INPUTS, PART_IDS, displayValue, fieldFor, sanitize } from './fields.js';
 import { clearFlash } from './flash.js';
 import { TERMS } from './glossary.js';
 import { createLead } from './lead.js';
-import { evaluate } from './model.js';
+import { diffEvaluations, evaluate } from './model.js';
 import { APP_NAME, PART_NAMES, STATUS_WORDS } from './names.js';
 import { CHECKED_ON } from './sources.js';
 import { createStage } from './stage.js';
@@ -19,10 +22,8 @@ import { createToolbar } from './toolbar.js';
  * @typedef {import('./types.js').InputKey} InputKey
  * @typedef {import('./types.js').Inputs} Inputs
  * @typedef {import('./types.js').Model} Model
- * @typedef {import('./types.js').NodeId} NodeId
  * @typedef {import('./types.js').PartId} PartId
  * @typedef {import('./types.js').Ui} Ui
- * @typedef {import('./types.js').View} View
  */
 
 const STORE = { theme: 'acp-planner.theme', inputs: 'acp-planner.inputs' };
@@ -39,7 +40,7 @@ function byId(id) {
 
 /**
  * The panels are another piece of the build. If one fails to load, the page still shows the plan
- * and the picture, and the console says which file is at fault.
+ * and the reference architecture, and the console says which file is at fault.
  * @template T
  * @param {Promise<T>} module
  * @param {string} name
@@ -66,25 +67,32 @@ const [formModule, inspectorModule, commandsModule, importModule, glossaryModule
 // ---------- state ----------
 
 const timeline = new History(window.location.hash.length > 1 ? decodeInputs(window.location.hash.slice(1)) : sanitize({}));
+/** Keys explicitly chosen by the user so smart coupling never overwrites them. */
+/** @type {Set<InputKey>} */
+const userTouched = new Set();
+/** @type {Evaluation | null} */
+let baseline = null;
 /** @type {Ui} */
 let ui = {
   selected: null,
   tab: 'plan',
-  // Docking is a taste, not part of a plan: it is remembered on this device and never put in a link.
   inputs: readStored(STORE.inputs) === 'docked' ? 'docked' : 'closed',
   pane: 'picture',
   hop: null,
   skipDone: true,
   exportId: 'script',
 };
-/** The evaluation shown before the current one, to tell what a change moved. */
 /** @type {Evaluation | null} */
 let shown = null;
 
 /** @returns {Model} */
 function buildModel() {
+  const now = evaluate(timeline.current);
+  const diff = baseline ? diffEvaluations(baseline, now) : null;
   return {
-    now: evaluate(timeline.current),
+    now,
+    baseline,
+    diff,
     history: timeline.state,
     isDefault: sameInputs(timeline.current, DEFAULT_INPUTS),
     ui,
@@ -175,15 +183,28 @@ function describeChange(patch, before, after) {
 const actions = {
   change(patch, options = {}) {
     const before = timeline.current;
-    const after = sanitize({ ...before, ...patch });
+    const patchKeys = /** @type {InputKey[]} */ (Object.keys(patch));
+    for (const key of patchKeys) userTouched.add(key);
+    let after = sanitize({ ...before, ...patch });
     if (sameInputs(before, after)) return;
+
+    let coupledReason = '';
+    if (patchKeys.length === 1) {
+      const coupled = coupledDefaults(before, after, userTouched);
+      if (Object.keys(coupled.patch).length > 0) {
+        after = sanitize({ ...after, ...coupled.patch });
+        coupledReason = coupled.reason;
+      }
+    }
+
     timeline.push(after, options.label ?? describeChange(patch, before, after), options.mergeKey ?? '');
     render();
-    if (options.flash) {
+    if (options.flash || coupledReason) {
       const keys = changedKeys(before, after);
       lead.flash(keys);
       form?.flash(keys);
     }
+    if (coupledReason) toast(coupledReason, { label: 'Undo', run: actions.undo });
   },
   undo() {
     const label = timeline.state.undoLabel;
@@ -198,7 +219,9 @@ const actions = {
     toast(`Redid: ${label}`, { label: 'Undo', run: actions.undo });
   },
   reset() {
-    if (sameInputs(timeline.current, DEFAULT_INPUTS)) return;
+    userTouched.clear();
+    if (sameInputs(timeline.current, DEFAULT_INPUTS) && !baseline) return;
+    baseline = null;
     timeline.push(sanitize({}), 'Reset to the starting values');
     render();
     toast('Everything is back to the starting values.', { label: 'Undo', run: actions.undo });
@@ -211,7 +234,6 @@ const actions = {
     render();
   },
   select(node) {
-    // Explaining a box and following a request both use the picture; a selection ends the walk-through.
     ui = node
       ? { ...ui, selected: node, tab: 'explain', pane: 'details' }
       : { ...ui, selected: null, tab: ui.tab === 'explain' ? 'plan' : ui.tab };
@@ -237,7 +259,6 @@ const actions = {
     writeStored(STORE.inputs, null);
     ui = { ...ui, inputs: 'closed', pane: ui.pane === 'inputs' ? 'picture' : ui.pane };
     render();
-    // Focus goes back to the button that opens the list, so the keyboard is not left on a hidden panel.
     if (hadFocus) /** @type {HTMLElement | null} */ (document.querySelector('.lead-all'))?.focus();
   },
   openCommands() {
@@ -256,7 +277,6 @@ const actions = {
     const fallback = () => {
       const area = h('textarea', { class: 'visually-hidden', readonly: true });
       area.value = text;
-      // Inside an open dialog the page behind is inert, so the helper must sit in the dialog to be selectable.
       (document.querySelector('dialog[open]') ?? document.body).append(area);
       area.select();
       let done = false;
@@ -272,10 +292,73 @@ const actions = {
     else fallback();
   },
   copyLink() {
-    actions.copy(shareUrl(), 'Link copied. It opens this exact plan.');
+    actions.copy(shareUrl(), 'Link copied. It opens this exact architecture.');
   },
   copySummary() {
-    actions.copy(planSummary(evaluate(timeline.current), shareUrl()), 'Summary copied: the agent, the plan and the link.');
+    actions.copy(planSummary(evaluate(timeline.current), shareUrl()), 'Summary copied: the agent, posture and link.');
+  },
+  pinBaseline() {
+    baseline = evaluate(timeline.current);
+    ui = { ...ui, tab: 'compare', pane: 'details' };
+    render();
+    toast('Pinned current plan as Baseline. Change inputs or run What-If to compare.');
+  },
+  unpinBaseline() {
+    if (!baseline) return;
+    baseline = null;
+    render();
+    toast('Unpinned Baseline.');
+  },
+  restoreBaseline() {
+    if (!baseline) return;
+    const target = baseline.inputs;
+    baseline = null;
+    timeline.push(target, 'Restore baseline');
+    ui = { ...ui, tab: 'plan' };
+    render();
+    toast('Restored Baseline.', { label: 'Undo', run: actions.undo });
+  },
+  runWhatIf(patch, label) {
+    if (!baseline) baseline = evaluate(timeline.current);
+    const before = timeline.current;
+    const after = sanitize({ ...before, ...patch });
+    if (!sameInputs(before, after)) {
+      timeline.push(after, `What-If: ${label}`);
+    }
+    ui = { ...ui, tab: 'compare', pane: 'details' };
+    render();
+    if (!sameInputs(before, after)) {
+      const keys = changedKeys(before, after);
+      lead.flash(keys);
+      form?.flash(keys);
+      toast(`What-If: ${label} against pinned Baseline.`, { label: 'Undo', run: actions.undo });
+    } else {
+      toast(`Already matches What-If: ${label}.`);
+    }
+  },
+  downloadSvg() {
+    downloadSvg(stage.svgEl());
+    toast('Downloaded Reference Architecture SVG.');
+  },
+  downloadPng() {
+    downloadPng(stage.svgEl()).then(
+      () => toast('Downloaded 2x Reference Architecture PNG.'),
+      (err) => {
+        console.error(err);
+        toast('Could not encode PNG here. Try Download SVG.');
+      },
+    );
+  },
+  downloadBrief() {
+    const model = buildModel();
+    const exports = buildExports(model.now, { skipDone: model.ui.skipDone, url: shareUrl() });
+    const brief = exports.find((item) => item.id === 'brief');
+    if (!brief) {
+      toast('Architecture Brief is not available.');
+      return;
+    }
+    downloadBrief(brief.code);
+    toast('Downloaded Architecture Brief (.md).');
   },
 };
 
@@ -299,8 +382,8 @@ const toolbar = createToolbar(actions, {
   },
   applyExample: (example) => {
     const before = timeline.current;
-    actions.change(example.patch, { label: `Example: ${example.name}`, flash: true });
-    if (timeline.current !== before) toast(`Example: ${example.name}. Your other inputs are unchanged.`, { label: 'Undo', run: actions.undo });
+    actions.change(example.patch, { label: `Preset: ${example.name}`, flash: true });
+    if (timeline.current !== before) toast(`Preset: ${example.name}. Your other inputs are unchanged.`, { label: 'Undo', run: actions.undo });
   },
 });
 const form = formModule?.createForm(actions) ?? null;
@@ -326,7 +409,7 @@ const failure = byId('failure');
 const paneButtons = /** @type {HTMLButtonElement[]} */ (Array.from(document.querySelectorAll('[data-pane-button]')));
 
 /**
- * What a change moved, said once for a screen reader, and shown as a pulse on the picture.
+ * Announces status shifts to screen readers and flashes affected SVG nodes.
  * @param {Evaluation} before
  * @param {Evaluation} after
  */
@@ -337,14 +420,12 @@ function announce(before, after) {
     const is = after.plan.decisions[part];
     return was.status !== is.status || was.have !== is.have;
   });
-  const armorMoved = before.plan.armorOn.in !== after.plan.armorOn.in || before.plan.armorOn.out !== after.plan.armorOn.out;
-  if (armorMoved && !moved.includes('armor')) moved.push('armor');
   stage.flash(moved);
   const lines = moved.map((part) => `${PART_NAMES[part].plain}: now ${STATUS_WORDS[after.plan.decisions[part].status]}.`);
   const was = headline(before);
   const is = headline(after);
-  if (was.needed !== is.needed || was.stepsLeft !== is.stepsLeft) {
-    lines.push(`${is.needed} of ${is.of} control services in your plan, ${is.stepsLeft} ${is.stepsLeft === 1 ? 'step' : 'steps'} to set up.`);
+  if (was.recommended !== is.recommended || was.stepsLeft !== is.stepsLeft) {
+    lines.push(`${is.recommended} recommended, ${is.deferred} deferred, ${is.stepsLeft} ${is.stepsLeft === 1 ? 'step' : 'steps'} to set up.`);
   }
   if (lines.length > 0) live.textContent = lines.join(' ');
 }
@@ -369,7 +450,6 @@ function render() {
     if (shown && shown.inputs !== model.now.inputs) announce(shown, model.now);
     shown = model.now;
   } catch (error) {
-    // Keep the page usable: say what happened and offer the one action that always works.
     console.error(error);
     document.title = APP_NAME;
     failure.hidden = false;
@@ -377,6 +457,7 @@ function render() {
 }
 
 byId('failure-reset').addEventListener('click', () => {
+  baseline = null;
   timeline.push(sanitize({}), 'Reset after an error');
   ui = { ...ui, selected: null, tab: 'plan', hop: null };
   render();
@@ -399,7 +480,6 @@ for (const button of paneButtons) {
 
 window.addEventListener('keydown', (event) => {
   if (event.key === 'Escape') {
-    // Whatever is on top takes the key first: a dialog, a pop-over, then the drawer, the walk-through, the selection.
     if (document.querySelector('dialog[open], .popover:popover-open')) return;
     if (ui.inputs === 'open') actions.closeInputs();
     else if (ui.hop !== null) actions.setUi({ hop: null });
@@ -426,7 +506,6 @@ window.addEventListener('hashchange', () => {
   render();
 });
 
-// Any term on the page, wherever it sits, opens its explanation.
 document.addEventListener('click', (event) => {
   const term = event.target instanceof Element ? event.target.closest('[data-term]') : null;
   if (term instanceof HTMLElement && term.dataset.term) actions.openTerm(term.dataset.term);

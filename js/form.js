@@ -5,57 +5,55 @@
  */
 import { fieldView, segmented } from './controls.js';
 import { h, icon } from './dom.js';
-import { DEFAULT_INPUTS, GROUPS, HAVE_PARTS, fieldFor, overrideKey } from './fields.js';
+import { DEFAULT_INPUTS, GROUPS, HAVE_PARTS, fieldFor, pillarOverrideKey } from './fields.js';
 import { flash } from './flash.js';
-import { OVERRIDE_NAMES, PART_IN_SENTENCE, PART_NAMES, STATUS_WORDS, capitalize, joinWords } from './names.js';
+import { PART_NAMES, PILLAR_NAMES, PILLAR_OVERRIDE_NAMES } from './names.js';
 
 /**
  * @typedef {import('./types.js').Model} Model
  * @typedef {import('./types.js').Actions} Actions
  * @typedef {import('./types.js').Inputs} Inputs
  * @typedef {import('./types.js').InputKey} InputKey
- * @typedef {import('./types.js').PartId} PartId
+ * @typedef {import('./types.js').PillarId} PillarId
  * @typedef {import('./types.js').HavePart} HavePart
- * @typedef {import('./types.js').Override} Override
+ * @typedef {import('./types.js').PillarOverride} PillarOverride
  * @typedef {import('./types.js').View} View
  */
 
 /**
- * Automatic / Include / Leave out, for one control service. It says what leaving the part out
- * would break before the click, and what the tool would decide by itself.
- * @param {Exclude<PartId, 'access'>} part
+ * Automatic (#1) / Option #1 / #2 / #3 / Defer for one overridable architectural pillar.
+ * Only offers options that exist on this pillar's ranked list.
+ * @param {Exclude<PillarId, 'deploy' | 'resilience'>} pillar
  * @param {Actions} actions
  * @returns {View}
  */
-export function overrideSwitch(part, actions) {
-  const key = /** @type {InputKey} */ (overrideKey(part));
-  const names = PART_NAMES[part];
-  const options = /** @type {Override[]} */ (['auto', 'on', 'off']).map((value) => ({ value, label: OVERRIDE_NAMES[value] }));
+export function overrideSwitch(pillar, actions) {
+  const key = /** @type {InputKey} */ (pillarOverrideKey(pillar));
+  const names = PILLAR_NAMES[pillar];
+  /** @type {PillarOverride[]} */
+  const allChoices = ['auto', 'opt1', 'opt2', 'opt3', 'defer'];
+  const options = allChoices.map((value) => ({ value, label: PILLAR_OVERRIDE_NAMES[value] }));
   const seg = segmented(options, (value) => {
-    const choice = /** @type {Override} */ (value);
-    actions.change(/** @type {Partial<Inputs>} */ ({ [key]: choice }), { label: `${names.plain}: ${OVERRIDE_NAMES[choice].toLowerCase()}` });
+    const choice = /** @type {PillarOverride} */ (value);
+    actions.change(/** @type {Partial<Inputs>} */ ({ [key]: choice }), { label: `${names.short}: ${PILLAR_OVERRIDE_NAMES[choice].toLowerCase()}` });
   });
-  seg.el.setAttribute('aria-label', `Decide ${names.plain.toLowerCase()} yourself`);
+  seg.el.classList.add('seg-list');
+  seg.el.setAttribute('aria-label', `Override ${names.title.toLowerCase()}`);
   const note = h('p', { class: 'override-note' });
-  const warn = h('p', { class: 'override-warn', hidden: true });
-  const el = h('div', { class: 'override', dataset: { field: key } }, h('span', { class: 'override-label', text: 'In the plan?' }), seg.el, warn, note);
+  const el = h('div', { class: 'override', dataset: { field: key } }, h('span', { class: 'override-label', text: 'Your choice' }), seg.el, note);
   return {
     el,
     update(model) {
-      const decision = model.now.plan.decisions[part];
-      seg.set(decision.override);
-      const dependants = decision.neededBy.map((other) => PART_IN_SENTENCE[other]);
-      const breaks = dependants.length > 0;
-      warn.hidden = !breaks;
-      if (breaks) {
-        const text = `${capitalize(joinWords(dependants))} would stop working without it.`;
-        if (warn.textContent !== text) warn.textContent = text;
-        seg.el.querySelector('[data-value="off"]')?.setAttribute('title', text);
-      } else {
-        seg.el.querySelector('[data-value="off"]')?.removeAttribute('title');
-      }
-      const text = decision.override === 'auto' ? '' : `Your choice. Automatic would say: ${STATUS_WORDS[decision.auto]}.`;
-      note.hidden = text === '';
+      const rec = model.now.pillars[pillar];
+      seg.set(rec.override);
+      const hasOpt3 = rec.options.some((opt) => opt.rank === 3);
+      const opt3Btn = seg.el.querySelector('[data-value="opt3"]');
+      if (opt3Btn instanceof HTMLElement) opt3Btn.hidden = !hasOpt3;
+      const text =
+        rec.override === 'auto'
+          ? 'Automatic picks the #1 option for your inputs.'
+          : `Overridden to ${PILLAR_OVERRIDE_NAMES[rec.override]}. Set to Automatic (#1) to follow recommendations.`;
+      note.hidden = rec.override === 'auto';
       if (note.textContent !== text) note.textContent = text;
     },
   };
@@ -65,9 +63,10 @@ export function overrideSwitch(part, actions) {
  * "Already set up in this project", for one of the four things a platform team sets up once.
  * @param {HavePart} part
  * @param {Actions} actions
+ * @param {string} [label]
  * @returns {View}
  */
-export function haveTick(part, actions) {
+export function haveTick(part, actions, label = 'Already set up in this project') {
   /** @type {HavePart[]} */
   let have = [];
   const box = h('input', { type: 'checkbox' });
@@ -79,7 +78,7 @@ export function haveTick(part, actions) {
     'label',
     { class: 'have-tick', title: 'Its steps are struck out of the setup and left out of the script.' },
     box,
-    h('span', { text: 'Already set up in this project' }),
+    h('span', { text: label }),
   );
   return {
     el,
@@ -137,7 +136,7 @@ export function createForm(actions) {
         'details',
         { class: 'group is-collapsible', dataset: { group: group.id } },
         h('summary', { class: 'group-head' }, h('h3', { id: headId, text: group.label }), changed, icon('chevron')),
-        h('p', { class: 'group-note', text: 'Each control service is decided for you. Overrule one here, or beside its explanation.' }),
+        h('p', { class: 'group-note', text: 'Each pillar is recommended for you. Pick #1, #2, #3, or Defer here, or beside its explanation.' }),
         list,
       );
       section = details;

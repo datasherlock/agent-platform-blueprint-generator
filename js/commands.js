@@ -4,7 +4,7 @@ import { h, icon } from './dom.js';
 import { buildExports } from './export.js';
 import { dialogFrame } from './glossary-view.js';
 import { checkItem } from './inspector.js';
-import { hostShort } from './names.js';
+import { count, hostShort } from './names.js';
 
 /**
  * @typedef {import('./types.js').Model} Model
@@ -17,6 +17,7 @@ const COPIED = {
   script: 'Script copied.',
   deploy: 'Deploy snippet copied.',
   checklist: 'Checklist copied.',
+  brief: 'Architecture brief copied.',
 };
 
 /**
@@ -54,6 +55,17 @@ export function createCommands(dialogEl, actions) {
 
   const hostNote = h('p', { class: 'commands-host-note', hidden: true });
   const checks = h('ul', { class: 'findings commands-checks', 'aria-label': 'Problems and warnings for this plan' });
+  const checksSummaryText = h('span', { class: 'commands-checks-text' });
+  const checksAction = h('span', { class: 'commands-checks-action', text: 'Show' });
+  const checksWrap = h(
+    'details',
+    { class: 'commands-checks-wrap', hidden: true },
+    h('summary', { class: 'commands-checks-summary' }, icon('warning'), checksSummaryText, checksAction, icon('chevron')),
+    checks,
+  );
+  checksWrap.addEventListener('toggle', () => {
+    checksAction.textContent = checksWrap.open ? 'Hide' : 'Show';
+  });
   const tabs = h('div', { class: 'commands-tabs', role: 'tablist', 'aria-label': 'What to copy' });
   const skipBox = h('input', {
     type: 'checkbox',
@@ -90,7 +102,7 @@ export function createCommands(dialogEl, actions) {
       note: 'Everything the plan decided, in the order it has to be set up.',
     },
     hostNote,
-    checks,
+    checksWrap,
     h('div', { class: 'commands-bar' }, tabs, skip, copy),
     pre,
     reminder,
@@ -106,7 +118,7 @@ export function createCommands(dialogEl, actions) {
     const host = now.inputs.host;
     hostNote.hidden = host === 'runtime';
     if (host !== 'runtime') {
-      hostNote.textContent = `Full commands are written for ${hostShort('runtime')} only. For ${hostShort(host)}, most steps link to the set-up page instead.`;
+      hostNote.textContent = `Full setup scripts target ${hostShort('runtime')}. For ${hostShort(host)}, documented commands are included where verified and remaining steps link to the documentation.`;
     }
 
     const serious = now.checks.filter((check) => check.level !== 'info');
@@ -115,7 +127,16 @@ export function createCommands(dialogEl, actions) {
       shownChecks = checkKey;
       checks.replaceChildren(...serious.map((check) => checkItem(check, actions, { compact: true })));
     }
-    checks.hidden = serious.length === 0;
+    checksWrap.hidden = serious.length === 0;
+    if (serious.length) {
+      const errors = serious.filter((c) => c.level === 'error').length;
+      const warns = serious.length - errors;
+      const parts = [];
+      if (errors) parts.push(count(errors, 'problem'));
+      if (warns) parts.push(count(warns, 'warning'));
+      checksSummaryText.textContent = `${parts.join(', ')} before running`;
+      checksWrap.classList.toggle('is-error', errors > 0);
+    }
 
     const tabKey = exports.map((item) => `${item.id}:${item.label}`).join('|');
     if (tabKey !== shownTabs) {
@@ -143,7 +164,7 @@ export function createCommands(dialogEl, actions) {
     }
     skipBox.checked = ui.skipDone;
     skip.hidden = !now.steps.some((step) => step.done);
-    copyLabel.textContent = current ? `Copy the ${current.label.toLowerCase()}` : 'Copy';
+    copyLabel.textContent = current ? `Copy ${current.label}` : 'Copy';
     copy.disabled = !current;
     if (current) pre.setAttribute('aria-labelledby', `commands-tab-${current.id}`);
 
