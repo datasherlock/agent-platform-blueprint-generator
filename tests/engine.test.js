@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { DEFAULT_INPUTS, OVERRIDE_PILLARS, PART_IDS, PILLAR_IDS, REGIONS } from '../js/fields.js';
-import { SVG_NODE_IDS } from '../js/names.js';
+import { COMPONENT_IDS } from '../js/names.js';
 import { SOURCES } from '../js/sources.js';
 import { REGION_LISTS, availability, destinationCount, fallbackRegion, plan, requirements, screenableFor, secondaryRegionFor } from '../js/engine.js';
 import { evaluate } from '../js/model.js';
@@ -22,7 +22,7 @@ const includedParts = (p) => PART_IDS.filter((part) => p.decisions[part].include
 const HOSTS = /** @type {const} */ (['runtime', 'cloudrun', 'gke', 'other']);
 const FRAMEWORKS = /** @type {const} */ (['adk', 'langgraph', 'langchain', 'crewai', 'llamaindex', 'ag2', 'custom']);
 
-test('default inputs: seven low-level parts active under v2 default Tier 2 pillars', () => {
+test('default inputs: seven low-level parts active under v3 default Tier 2 pillars', () => {
   const p = run();
   assert.deepEqual(includedParts(p), ['identity', 'gatewayIn', 'gatewayOut', 'registry', 'access', 'armor', 'telemetry']);
   assert.equal(p.decisions.gatewayIn.included, true);
@@ -34,6 +34,7 @@ test('default inputs: seven low-level parts active under v2 default Tier 2 pilla
   assert.equal(p.network.needed, false);
   assert.equal(p.multiRegionActive, false);
   assert.equal(p.secondaryRegion, null);
+  assert.equal(p.counts.recommended + p.counts.defer, 10);
 });
 
 test('Layer A host availability matrix matches FACTS.md', () => {
@@ -46,7 +47,7 @@ test('Layer A host availability matrix matches FACTS.md', () => {
     access: ['ga', 'limited', 'preview', 'limited'],
     armor: ['ga', 'limited', 'preview', 'limited'],
     governance: ['preview', 'host', 'host', 'host'],
-    auth: ['preview', 'host', 'host', 'host'],
+    auth: ['ga', 'host', 'host', 'host'],
     telemetry: ['ga', 'unstated', 'unstated', 'limited'],
   };
   for (const part of PART_IDS) {
@@ -61,11 +62,11 @@ test('Layer A host availability matrix matches FACTS.md', () => {
 
 test('where two pages disagree, the other side is cited', () => {
   assert.deepEqual(availability('identity', DEFAULT_INPUTS).disagrees, ['id-status-preview-label']);
-  assert.deepEqual(availability('auth', DEFAULT_INPUTS).disagrees, ['id-regions']);
+  assert.deepEqual(availability('auth', DEFAULT_INPUTS).disagrees, ['am-status-preview', 'am-api-preview']);
   assert.deepEqual(availability('access', DEFAULT_INPUTS).disagrees, ['uap-status-feature-preview']);
 });
 
-test('region rules: A-REG-GW, A-REG-HOST, A-REG-ARM, A-REG-GOV, A-REG-ID', () => {
+test('region rules: A-REG-GW, A-REG-HOST, A-REG-ARM, A-REG-GOV, A-REG-ID, A-REG-MEM', () => {
   for (const region of ['asia-east2', 'asia-northeast3', 'asia-southeast2']) {
     assert.equal(availability('gatewayOut', { ...DEFAULT_INPUTS, region }).blocked, 'region');
     assert.equal(availability('access', { ...DEFAULT_INPUTS, region }).blocked, 'needs');
@@ -76,6 +77,8 @@ test('region rules: A-REG-GW, A-REG-HOST, A-REG-ARM, A-REG-GOV, A-REG-ID', () =>
   assert.equal(availability('governance', { ...DEFAULT_INPUTS, region: 'asia-east1' }).blocked, 'region');
   assert.equal(availability('identity', { ...DEFAULT_INPUTS, region: 'europe-west6' }).stage, 'preview');
   assert.equal(availability('identity', { ...DEFAULT_INPUTS, region: 'europe-west6', allowPreview: false }).blocked, 'gaOnly');
+  assert.equal(availability('auth', { ...DEFAULT_INPUTS, region: 'europe-west6' }).stage, 'preview');
+  assert.equal(availability('auth', { ...DEFAULT_INPUTS, region: 'europe-west6', allowPreview: false }).blocked, 'gaOnly');
 });
 
 test('A-FW-AUTH: auth manager is documented for ADK agents only', () => {
@@ -116,19 +119,19 @@ test('fallbackRegion clears the region block', () => {
   }
 });
 
-test('SPEC-v2 §5.2 mapping: selected pillar options drive low-level PartId inclusion', () => {
-  // gw-apigee-extproc sets apigeeExtProc and gatewayOut
+test('SPEC-v3 mapping: 10 selected pillar options drive low-level PartId inclusion', () => {
   const ext = run({ ov_gateway: 'opt2' });
   assert.equal(ext.apigeeExtProc, true);
   assert.equal(ext.decisions.gatewayOut.included, true);
-  // guard-gw-armor-sgp sets governance
   const sgp = run({ enableGovernance: true, actions: 'write' });
   assert.equal(sgp.decisions.governance.included, true);
   assert.equal(sgp.network.needed, true);
-  // Cloud Run sets ALB+Armor+SWP -> GEAP gatewayOut false
   const cr = run({ host: 'cloudrun' });
   assert.equal(cr.decisions.gatewayOut.included, false);
   assert.equal(cr.decisions.access.included, false);
+  const pd = run({ privateDest: true });
+  assert.equal(pd.decisions.gatewayOut.included, true);
+  assert.equal(pd.network.needed, true);
 });
 
 test('requirements helper covers D-rules', () => {
@@ -147,7 +150,7 @@ test('sweep over hosts x regions x overrides x allowPreview x frameworks never t
             for (const ov of /** @type {const} */ (['auto', 'opt1', 'opt2', 'defer'])) {
               const inputs = /** @type {Inputs} */ ({ ...DEFAULT_INPUTS, host, region, allowPreview, framework, [`ov_${pillar}`]: ov });
               const p = plan(inputs);
-              assert.equal(Object.keys(p.pillars).length, 8);
+              assert.equal(Object.keys(p.pillars).length, 10);
               assert.equal(p.destinationCount, destinationCount(inputs));
               for (const id of PILLAR_IDS) assert.ok(p.pillars[id].selectedOption);
               for (const part of PART_IDS) {
@@ -162,10 +165,10 @@ test('sweep over hosts x regions x overrides x allowPreview x frameworks never t
       }
     }
   }
-  assert.equal(plans, 4 * 23 * 2 * 7 * 6 * 4);
+  assert.equal(plans, 4 * 23 * 2 * 7 * 7 * 4);
 });
 
-test('random sweep: v2 SvgNodeId hops and destination covers are valid', () => {
+test('random sweep: v3 ComponentId hops and destination covers are valid', () => {
   for (const inputs of sweep(2500)) {
     const p = plan(inputs);
     const ids = new Set();
@@ -173,7 +176,7 @@ test('random sweep: v2 SvgNodeId hops and destination covers are valid', () => {
       assert.ok(!ids.has(hop.id));
       ids.add(hop.id);
       assert.ok(hop.nodes.length > 0);
-      for (const node of hop.nodes) assert.ok(SVG_NODE_IDS.includes(node), `unknown SvgNodeId ${node}`);
+      for (const node of hop.nodes) assert.ok(COMPONENT_IDS.includes(node), `unknown ComponentId ${node}`);
       assert.ok(hop.title.split(' ').length <= 4, hop.title);
       for (const s of hop.sources) assert.ok(SOURCES[s], s);
     }
@@ -188,11 +191,41 @@ test('random sweep: v2 SvgNodeId hops and destination covers are valid', () => {
   }
 });
 
-test('screenableFor tracks ADK Runtime ingress and MCP/A2A/external model egress', () => {
+test('screenableFor tracks ADK Runtime ingress and MCP/A2A/external-llm egress', () => {
   assert.equal(screenableFor(DEFAULT_INPUTS).in, true);
   assert.equal(screenableFor({ ...DEFAULT_INPUTS, framework: 'langgraph' }).in, false);
   assert.equal(screenableFor({ ...DEFAULT_INPUTS, host: 'cloudrun' }).in, false);
   assert.equal(screenableFor({ ...DEFAULT_INPUTS, callers: 'jobs', mcpServers: 0 }).any, false);
+  assert.equal(screenableFor({ ...DEFAULT_INPUTS, callers: 'jobs', mcpServers: 0, modelMode: 'external-llm' }).model, true);
   assert.equal(evaluate(DEFAULT_INPUTS).checks.length > 0, true);
   assert.equal(secondaryRegionFor('asia-southeast1'), 'asia-northeast1');
+});
+
+test('v3.1 decomposed hops emit discrete ComponentIds for SPIFFE vs Auth Manager, Memory Bank, A2A/API, and BYO SIEM', () => {
+  const authPath = run({ creds: 'user', mcpServers: 1, otherAgents: 1, apis: 1, memoryMode: 'memory-bank', siemStack: 'byo-siem' });
+  const cred = authPath.flow.find((h) => h.id === 'credential');
+  assert.ok(cred && cred.nodes.includes('auth-manager') && cred.nodes.includes('catalog') && cred.nodes.includes('caller'));
+  const runHop = authPath.flow.find((h) => h.id === 'run');
+  assert.ok(runHop && runHop.nodes.includes('sessions') && runHop.nodes.includes('memory-bank'));
+  const ansHop = authPath.flow.find((h) => h.id === 'answer');
+  assert.ok(ansHop && ansHop.nodes.includes('tools-mcp') && ansHop.nodes.includes('dest:a2a') && ansHop.nodes.includes('dest:api'));
+  const recHop = authPath.flow.find((h) => h.id === 'record');
+  assert.ok(recHop && recHop.nodes.includes('cloud-trace-log') && recHop.nodes.includes('log-router-pubsub') && recHop.nodes.includes('external-siem'));
+
+  const hcvPath = run({ host: 'gke', creds: 'own', secretsStack: 'hashicorp-vault' });
+  const hcvCred = hcvPath.flow.find((h) => h.id === 'credential');
+  assert.ok(hcvCred && hcvCred.nodes.includes('hashicorp-vault'));
+});
+
+test('v3.3 networkFor gates on gatewayOut and flowFor emits rag-grounding when ragMode is active', () => {
+  const sbOnly = run({ criticality: 'tier3', sandbox: true, mcpServers: 0, otherAgents: 0, apis: 0 });
+  assert.equal(sbOnly.decisions.gatewayOut.included, false);
+  assert.equal(sbOnly.network.needed, false);
+
+  const sbNoVpc = run({ sandbox: true, mcpServers: 0, otherAgents: 0, apis: 0 });
+  assert.equal(sbNoVpc.network.needed, false);
+
+  const ragPlan = run({ ragMode: 'vertex-ai-search', mcpServers: 0, otherAgents: 0, apis: 0 });
+  const ans = ragPlan.flow.find((h) => h.id === 'answer');
+  assert.ok(ans && ans.nodes.includes('rag-grounding'));
 });

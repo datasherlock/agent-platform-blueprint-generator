@@ -1,7 +1,7 @@
 // @ts-check
 /**
- * Composes the pure modules: `evaluate(inputs)` builds the complete v2 Evaluation,
- * and `diffEvaluations(baseline, current)` computes the live What-If delta for the Compare tab.
+ * Composes the pure modules: `evaluate(inputs)` builds the complete v3 Evaluation,
+ * and `diffEvaluations(baseline, current)` computes the live What-If delta for the Compare tab across 10 pillars.
  */
 import { FIELDS, displayValue } from './fields.js';
 import { PILLAR_IDS } from './names.js';
@@ -71,6 +71,7 @@ export function diffEvaluations(baseline, current) {
   const resFields = [
     ['Criticality', baseline.resilience.criticalityLabel, current.resilience.criticalityLabel],
     ['Topology', baseline.resilience.topologyLabel, current.resilience.topologyLabel],
+    ['HA / DR Mode', baseline.resilience.haLabel, current.resilience.haLabel],
     ['Blueprint RPO', baseline.resilience.rpoTarget, current.resilience.rpoTarget],
     ['Blueprint RTO', baseline.resilience.rtoTarget, current.resilience.rtoTarget],
     ['Verified SLA', baseline.resilience.verifiedSla, current.resilience.verifiedSla],

@@ -1,6 +1,6 @@
 // @ts-check
 /**
- * Every name and fixed word shared across the v2 engine, pillars, checks, steps, summary and views.
+ * Every name and fixed word shared across the v3 engine, pillars, checks, steps, summary, and views.
  * Plain English first, product name second. No decision rule lives here.
  */
 
@@ -8,10 +8,20 @@
  * @typedef {import('./types.js').PillarId} PillarId
  * @typedef {import('./types.js').PillarVerdict} PillarVerdict
  * @typedef {import('./types.js').PillarOverride} PillarOverride
+ * @typedef {import('./types.js').ComponentId} ComponentId
+ * @typedef {import('./types.js').ComponentInfo} ComponentInfo
+ * @typedef {import('./types.js').Inputs} Inputs
  * @typedef {import('./types.js').Criticality} Criticality
  * @typedef {import('./types.js').MultiRegionMode} MultiRegionMode
+ * @typedef {import('./types.js').ModelMode} ModelMode
+ * @typedef {import('./types.js').MemoryMode} MemoryMode
+ * @typedef {import('./types.js').RagMode} RagMode
+ * @typedef {import('./types.js').EvalMode} EvalMode
+ * @typedef {import('./types.js').EncryptionMode} EncryptionMode
+ * @typedef {import('./types.js').SecretsStack} SecretsStack
+ * @typedef {import('./types.js').IdpStack} IdpStack
+ * @typedef {import('./types.js').SiemStack} SiemStack
  * @typedef {import('./types.js').PartId} PartId
- * @typedef {import('./types.js').SvgNodeId} SvgNodeId
  * @typedef {import('./types.js').Host} Host
  * @typedef {import('./types.js').Framework} Framework
  * @typedef {import('./types.js').Callers} Callers
@@ -58,11 +68,21 @@ export const PRODUCT = {
   swp: 'Secure Web Proxy',
   alb: 'Application Load Balancer',
   wif: 'Workload Identity Federation',
+  kms: 'Cloud KMS',
+  ekm: 'Cloud EKM',
+  spanner: 'Cloud Spanner',
+  firestore: 'Firestore',
+  secops: 'Google SecOps',
+  sandbox: 'Agent Sandbox',
+  evalService: 'Vertex AI Agent Evaluation',
+  hcv: 'HashiCorp Vault',
+  agentSearch: 'Agent Search',
+  ragEngine: 'RAG Engine',
 };
 
-/** The eight architectural pillars in presentation order. */
+/** The ten architectural pillars in presentation order (SPEC-v3 section 4). */
 export const PILLAR_IDS = /** @type {readonly PillarId[]} */ (
-  Object.freeze(['deploy', 'identity', 'gateway', 'guardrails', 'tools', 'catalog', 'observe', 'resilience'])
+  Object.freeze(['deploy', 'model', 'identity', 'secrets', 'gateway', 'guardrails', 'memory', 'tools', 'eval', 'resilience'])
 );
 
 /** @type {Readonly<Record<PillarId, { title: string, short: string, layer: string, line: string }>>} */
@@ -73,11 +93,23 @@ export const PILLAR_NAMES = {
     layer: 'Compute & Runtime',
     line: 'Where the agent executes and scales.',
   },
+  model: {
+    title: 'Model Availability and Routing',
+    short: 'Model',
+    layer: 'Model Routing',
+    line: 'Regional, global, reserved throughput, or third-party model endpoints.',
+  },
   identity: {
-    title: 'Identity and Credentials',
+    title: 'Identity and IdP Federation',
     short: 'Identity',
-    layer: 'Identity & Secrets',
-    line: 'How the agent proves who it is and reads outside credentials.',
+    layer: 'Identity & Federation',
+    line: 'Agent workload identity and optional enterprise identity provider (IdP) federation.',
+  },
+  secrets: {
+    title: 'Secrets, Vault and KMS',
+    short: 'Secrets & Keys',
+    layer: 'Credentials & Encryption',
+    line: 'Credential vaults and Key Management Service (KMS) or External Key Manager (EKM) keys.',
   },
   gateway: {
     title: 'Gateway and Network',
@@ -91,23 +123,23 @@ export const PILLAR_NAMES = {
     layer: 'Safety & Governance',
     line: 'Filters for prompt attacks, leaked data, and business rules.',
   },
+  memory: {
+    title: 'Memory and State',
+    short: 'Memory',
+    layer: 'Sessions & Persistence',
+    line: 'Conversation sessions, Memory Bank, or external multi-region state.',
+  },
   tools: {
-    title: 'Tools and Protocols',
-    short: 'Tools',
-    layer: 'Tools & Integration',
-    line: 'How the agent connects to tool servers (MCP) and agent-to-agent (A2A) peers.',
+    title: 'Tools, Search & RAG, Catalog',
+    short: 'Tools & Grounding',
+    layer: 'Tools, RAG & Registry',
+    line: 'Retrieval-Augmented Generation (RAG), tool servers (MCP), agent-to-agent (A2A) peers, sandboxes, and Agent Registry.',
   },
-  catalog: {
-    title: 'Catalog and Discovery',
-    short: 'Catalog',
-    layer: 'Discovery & Inventory',
-    line: 'The approved directory of agents, tool servers, and endpoints.',
-  },
-  observe: {
-    title: 'Observe and Evaluate',
-    short: 'Observe',
-    layer: 'Telemetry & Quality',
-    line: 'Traces, logs, measurements, and quality checks.',
+  eval: {
+    title: 'Evaluations, Observability and SIEM',
+    short: 'Eval & Observe',
+    layer: 'Quality & Telemetry',
+    line: 'Offline/online evaluations, Cloud Trace, and Security Information and Event Management (SIEM) export.',
   },
   resilience: {
     title: 'Resilience, HA and DR',
@@ -116,6 +148,362 @@ export const PILLAR_NAMES = {
     line: 'High availability (HA), disaster recovery (DR), and Service Level Agreement (SLA) posture.',
   },
 };
+
+/** All 33 discrete interactive canvas component IDs in presentation order (SPEC-v3 section 5.1). */
+export const COMPONENT_IDS = /** @type {readonly ComponentId[]} */ (
+  Object.freeze([
+    'caller',
+    'idp-byo',
+    'cloud-armor',
+    'global-alb',
+    'gke-mcg',
+    'apigee-edge',
+    'cloudrun-facade',
+    'gateway-in',
+    'gateway-out',
+    'access-uap',
+    'model-armor',
+    'semantic-gov',
+    'compute',
+    'identity',
+    'auth-manager',
+    'secret-manager',
+    'hashicorp-vault',
+    'kms-ekm',
+    'sessions',
+    'memory-bank',
+    'spanner-dr',
+    'rag-grounding',
+    'tools-mcp',
+    'dest:a2a',
+    'dest:api',
+    'sandbox-exec',
+    'catalog',
+    'model-endpoint',
+    'dest:data',
+    'eval-engine',
+    'cloud-trace-log',
+    'log-router-pubsub',
+    'external-siem',
+  ])
+);
+
+/** @type {Readonly<Record<ComponentId, ComponentInfo>>} */
+export const COMPONENT_INFO = {
+  caller: {
+    id: 'caller',
+    pillar: 'deploy',
+    title: 'Callers & Entry',
+    product: 'Clients / Gemini Enterprise',
+    role: 'Initiates requests to the agent',
+    summary: 'Human users, Gemini Enterprise employees, peer agents, or scheduled jobs sending requests into the architecture.',
+    sources: ['cust-signs-in', 'ge-adk-purpose'],
+  },
+  'idp-byo': {
+    id: 'idp-byo',
+    pillar: 'identity',
+    title: 'Enterprise Identity Provider (IdP)',
+    product: 'Okta / Microsoft Entra ID (WIF)',
+    role: 'Federates user Single Sign-On (SSO) and external workloads',
+    summary: 'Connects Okta or Microsoft Entra ID through Workforce Identity Federation for user Single Sign-On (SSO) and Workload Identity Federation (WIF) for external workloads.',
+    sources: ['byo-idp-workforce', 'byo-idp-workforce-vs-workload', 'alt-id-wif-external'],
+  },
+  'cloud-armor': {
+    id: 'cloud-armor',
+    pillar: 'gateway',
+    title: 'Google Cloud Armor',
+    product: 'Cloud Armor Edge WAF',
+    role: 'Provides DDoS and Web Application Firewall (WAF) protection',
+    summary: 'Inspects incoming traffic at the Google Cloud edge for distributed denial-of-service (DDoS) attacks, rate limits, and Web Application Firewall (WAF) rules.',
+    sources: ['alt-gw-cloud-armor', 'ha-armor-sla'],
+  },
+  'global-alb': {
+    id: 'global-alb',
+    pillar: 'resilience',
+    title: 'Global External Application Load Balancer (ALB)',
+    product: 'Global External ALB',
+    role: 'Distributes ingress across regions with >=99.99% uptime',
+    summary: 'Routes caller traffic across regional backends using Anycast routing and health-checked multi-region failover.',
+    sources: ['ha-alb-serverless-neg', 'ha-lb-sla'],
+  },
+  'gke-mcg': {
+    id: 'gke-mcg',
+    pillar: 'resilience',
+    title: 'GKE Multi-Cluster Gateway',
+    product: 'GKE Gateway Controller',
+    role: 'Balances requests across regional Kubernetes clusters',
+    summary: 'Provides global load balancing and cross-cluster failover across GKE regional clusters with >=99.99% control-plane Service Level Agreement (SLA) heritage.',
+    sources: ['ha-gke-mc-gateway', 'ha-lb-sla'],
+  },
+  'apigee-edge': {
+    id: 'apigee-edge',
+    pillar: 'gateway',
+    title: 'Apigee API & AI Gateway',
+    product: 'Apigee (Boundary / Hybrid)',
+    role: 'Enforces Large Language Model (LLM) token budgets and proxy policies',
+    summary: 'Provides API management, Large Language Model (LLM) token quotas, Model Armor policy enforcement, and multi-region traffic routing.',
+    sources: ['alt-gw-apigee-frontend-or-alb', 'alt-gw-apigee-extproc', 'ha-apigee-sla', 'alt-gw-apigee-token-quota'],
+  },
+  'cloudrun-facade': {
+    id: 'cloudrun-facade',
+    pillar: 'resilience',
+    title: 'Cloud Run Routing Facade',
+    product: 'Cloud Run (Customer-Engineered DR)',
+    role: 'Routes global failover across regional Agent Runtime deployments',
+    summary: 'Provides a 99.95% Service Level Agreement (SLA) stateless Backend for Frontend (BFF) that fails over across dual regional Agent Runtime stacks.',
+    sources: ['ha-run-sla', 'c-rt-no-dr-docs', 'c-blueprint-rpo-rto'],
+  },
+  'gateway-in': {
+    id: 'gateway-in',
+    pillar: 'gateway',
+    title: 'Ingress Agent Gateway',
+    product: 'Agent Gateway (Client-to-Agent)',
+    role: 'Screens incoming prompts on ADK Agent Runtime',
+    summary: 'Intercepts incoming Client-to-Agent calls and runs one attached ingress policy with optional Model Armor screening.',
+    sources: ['gw-door', 'gw-both-ways', 'az-ingress-one-policy'],
+  },
+  'gateway-out': {
+    id: 'gateway-out',
+    pillar: 'gateway',
+    title: 'Egress Agent Gateway / Proxy',
+    product: 'Agent Gateway or Secure Web Proxy (SWP)',
+    role: 'Enforces default-deny allowlists on outbound calls',
+    summary: 'Inspects outbound model, tool server (MCP), and agent-to-agent (A2A) calls and blocks unapproved destinations by default.',
+    sources: ['gw-door', 'gw-outbound', 'gw-egress-default-deny', 'alt-gw-swp-egress'],
+  },
+  'access-uap': {
+    id: 'access-uap',
+    pillar: 'gateway',
+    title: 'IAM Unified Access Policies',
+    product: 'IAM Unified Access Policies (UAP)',
+    role: 'Global policy bound to egress gateways',
+    summary: 'Enforces identity-to-destination authorization bindings on Agent Gateway while blocking all unlisted outbound destinations.',
+    sources: ['uap-links-identity', 'gw-blocked-by-default', 'uap-bind-gateway', 'uap-cmd-create'],
+  },
+  'model-armor': {
+    id: 'model-armor',
+    pillar: 'guardrails',
+    title: 'Model Armor',
+    product: 'Model Armor Screening',
+    role: 'Screens prompts, tool calls, and replies',
+    summary: 'Detects prompt injection, sensitive data leaks, and harmful content at the gateway, proxy, or REST endpoint.',
+    sources: ['arm-screens', 'arm-gw-ga', 'arm-same-region', 'alt-arm-direct-sanitize-prompt'],
+  },
+  'semantic-gov': {
+    id: 'semantic-gov',
+    pillar: 'guardrails',
+    title: 'Semantic Governance',
+    product: 'Semantic Governance (Preview)',
+    role: 'Judges proposed tool actions against rules',
+    summary: 'Evaluates plain-language policies before tool execution (Preview; needs VPC peering and disables streaming).',
+    sources: ['gov-every-action', 'gov-preview', 'gov-gateway-vpc', 'gov-no-streaming'],
+  },
+  compute: {
+    id: 'compute',
+    pillar: 'deploy',
+    title: 'Agent Execution Runtime',
+    product: 'Agent Runtime / Cloud Run / GKE / External',
+    role: 'Runs the agent reasoning loop and tool calls',
+    summary: 'Hosts the agent code on managed Agent Runtime, Cloud Run serverless containers, GKE regional clusters, or an external host.',
+    sources: ['rt-managed', 'ha-run-sla', 'ha-gke-sla'],
+  },
+  identity: {
+    id: 'identity',
+    pillar: 'identity',
+    title: 'Workload Identity',
+    product: 'Agent Identity (SPIFFE) / SA / WIF',
+    role: 'Gives the agent its own least-privilege Google Cloud identity',
+    summary: 'Assigns a Secure Production Identity Framework for Everyone (SPIFFE) X.509 certificate (24-hour renewal), per-agent service account, or Workload Identity Federation (WIF) principal.',
+    sources: ['id-own-id', 'id-spiffe-id', 'id-24-hours', 'id-principal-not-spiffe', 'alt-id-run-service-identity', 'alt-id-gke-wif', 'alt-id-wif-external'],
+  },
+  'auth-manager': {
+    id: 'auth-manager',
+    pillar: 'secrets',
+    title: 'Agent Identity Auth Manager',
+    product: 'Auth Manager (Regional · Google Vault)',
+    role: 'Brokers API keys and OAuth tokens',
+    summary: 'Authenticates the agent via Secure Production Identity Framework for Everyone (SPIFFE) and attaches API keys, 2-legged OAuth, or 3-legged OAuth tokens (GA in most regions).',
+    sources: ['am-what', 'am-methods', 'id-agent-authenticates', 'id-attaches-credential', 'id-regions', 'am-3lo-vault'],
+  },
+  'secret-manager': {
+    id: 'secret-manager',
+    pillar: 'secrets',
+    title: 'Secret Manager',
+    product: 'Secret Manager (99.95% SLA)',
+    role: 'Stores regional or global API secrets',
+    summary: 'Stores API keys and credentials outside agent code with a 99.95% Service Level Agreement (SLA) and optional encryption keys.',
+    sources: ['alt-sec-secret-manager', 'kms-secret-regional', 'kms-secret-replication', 'ha-secret-sla'],
+  },
+  'hashicorp-vault': {
+    id: 'hashicorp-vault',
+    pillar: 'secrets',
+    title: 'HashiCorp Vault (BYO)',
+    product: 'HashiCorp Vault (HCV)',
+    role: 'Customer-managed enterprise secret vault',
+    summary: 'Delivers dynamic secrets to workloads via customer-operated HashiCorp Vault (HCV), authenticating through IAM and an egress gateway allowlist.',
+    sources: ['c-byo-hcv', 'gw-egress-default-deny', 'kms-ekm-partners'],
+  },
+  'kms-ekm': {
+    id: 'kms-ekm',
+    pillar: 'secrets',
+    title: 'Cloud KMS / Cloud EKM Keys',
+    product: 'Cloud KMS (CMEK) or Cloud EKM',
+    role: 'Controls customer-managed encryption keys across supported services',
+    summary: 'Enforces Customer-Managed Encryption Keys (CMEK) in Cloud Key Management Service (KMS) or external keys via Fortanix, Futurex, or Thales External Key Manager (EKM).',
+    sources: ['kms-overview', 'kms-sla', 'kms-ekm-purpose', 'kms-ekm-partners', 'kms-ekm-services'],
+  },
+  sessions: {
+    id: 'sessions',
+    pillar: 'memory',
+    title: 'Agent Platform Sessions',
+    product: 'Sessions (Short-Term State)',
+    role: 'Stores conversation turns (365-day default)',
+    summary: 'Persists turn-by-turn conversation transcripts per user with 365-day default Time-to-Live (TTL) and cascade deletion with Agent Runtime.',
+    sources: ['ses-history', 'ses-ttl-default', 'ses-delete-cascade', 'rt-own-sessions-only'],
+  },
+  'memory-bank': {
+    id: 'memory-bank',
+    pillar: 'memory',
+    title: 'Memory Bank',
+    product: 'Memory Bank (Long-Term Facts)',
+    role: 'Extracts persistent facts across sessions',
+    summary: 'Stores extracted user memories across sessions in single regions or us/eu multi-regions (unlike Retrieval-Augmented Generation (RAG) document corpora).',
+    sources: ['mem-remembers', 'mem-multiregion-pair', 'mem-ml-processing-global', 'loc-memory-excluded'],
+  },
+  'spanner-dr': {
+    id: 'spanner-dr',
+    pillar: 'memory',
+    title: 'External Multi-Region State',
+    product: 'Cloud Spanner / Firestore',
+    role: 'Provides >=99.999% multi-region state replication for Disaster Recovery (DR)',
+    summary: 'Stores durable session checkpoints outside single-region Agent Runtime so active-active or standby regions recover state rapidly.',
+    sources: ['ha-spanner-sla', 'ha-firestore-sla', 'c-rt-no-dr-docs'],
+  },
+  'rag-grounding': {
+    id: 'rag-grounding',
+    pillar: 'tools',
+    title: 'Search & RAG Grounding',
+    product: 'Agent Search / RAG Engine / Vector DB',
+    role: 'Enterprise search & RAG data',
+    summary: 'Grounds responses via Agent Search, Vertex AI Retrieval-Augmented Generation (RAG) Engine, Google Search, or AlloyDB and Cloud Spanner vectors.',
+    sources: ['rag-overview', 'rag-search-rename', 'rag-search-grounding', 'rag-search-sla', 'rag-byo-alloydb-scann'],
+  },
+  'tools-mcp': {
+    id: 'tools-mcp',
+    pillar: 'tools',
+    title: 'MCP Tool Servers',
+    product: 'Model Context Protocol (MCP) Servers',
+    role: 'External tool servers called by agent',
+    summary: 'Executes Model Context Protocol (MCP) tools using gateway access policies, Agent Registry bindings, or Identity-Aware Proxy (IAP) roles.',
+    sources: ['mcp-purpose', 'reg-google-mcp-global', 'arm-egress-mcp', 'iam-iap-mcp-user'],
+  },
+  'dest:a2a': {
+    id: 'dest:a2a',
+    pillar: 'tools',
+    title: 'A2A Peer Agents',
+    product: 'Agent-to-Agent (A2A) Peers',
+    role: 'Other agents invoked over A2A',
+    summary: 'Calls peer agent-to-agent (A2A) services governed by egress gateway policies, Agent Registry, and Identity.',
+    sources: ['a2a-purpose', 'rt-fw-a2a-preview', 'arm-egress-a2a'],
+  },
+  'dest:api': {
+    id: 'dest:api',
+    pillar: 'tools',
+    title: 'External REST & SaaS APIs',
+    product: 'External REST APIs',
+    role: 'Outside HTTP and SaaS endpoints',
+    summary: 'Calls non-Google REST endpoints authenticated via Auth Manager, Secret Manager, HashiCorp Vault, or Workload Identity Federation (WIF).',
+    sources: ['gw-outbound', 'reg-endpoints-manual', 'am-what'],
+  },
+  'sandbox-exec': {
+    id: 'sandbox-exec',
+    pillar: 'tools',
+    title: 'Agent Sandbox',
+    product: 'Code Execution & Computer Use Sandbox',
+    role: 'Isolates untrusted code execution and browser sessions',
+    summary: 'Runs code and browser actions in isolated sandboxes with no inherited agent identity and explicit network attachment egress.',
+    sources: ['sb-ga', 'sb-code-any-host', 'sb-no-inherited-identity', 'sb-egress-via-psc'],
+  },
+  catalog: {
+    id: 'catalog',
+    pillar: 'tools',
+    title: 'Agent Registry & API Hub',
+    product: 'Agent Registry / Apigee API Hub',
+    role: 'Maintains the approved directory of agents, tools, and endpoints',
+    summary: 'Lists agents, tool servers (MCP), and APIs so IAM Unified Access Policies and Auth Manager bindings can reference named destinations.',
+    sources: ['reg-directory', 'reg-auto-runtime', 'alt-cat-apigee-hub-sync-registry', 'reg-binding-auth'],
+  },
+  'model-endpoint': {
+    id: 'model-endpoint',
+    pillar: 'model',
+    title: 'AI Model Endpoint',
+    product: 'Gemini / Model Garden MaaS / External LLM',
+    role: 'Serves inference on regional, global, reserved, or external endpoints',
+    summary: 'Provides regional pay-as-you-go Gemini, Provisioned Throughput (PT) reserved capacity, Global Endpoint availability, or Model Garden third-party Model as a Service (MaaS).',
+    sources: ['mod-global-availability', 'mod-pt-overview', 'mod-claude-maas', 'gw-llm-access'],
+  },
+  'dest:data': {
+    id: 'dest:data',
+    pillar: 'tools',
+    title: 'Google Cloud Data Sources',
+    product: 'BigQuery / Cloud Storage / Grounding',
+    role: 'Provides enterprise data under least-privilege IAM',
+    summary: 'Reads or writes BigQuery, Cloud Storage, and Search datastores using the agent identity least-privilege IAM grants.',
+    sources: ['id-least-access', 'gw-outbound'],
+  },
+  'eval-engine': {
+    id: 'eval-engine',
+    pillar: 'eval',
+    title: 'Agent Evaluation Engine',
+    product: 'Vertex AI Agent Evaluation (client.evals)',
+    role: 'Runs offline and online evaluations',
+    summary: 'Evaluates trajectory quality, safety, and tool accuracy offline before release and continuously on live production traces.',
+    sources: ['eval-purpose', 'eval-offline-what', 'eval-online-what', 'alt-eval-genai-client', 'eval-online-needs-trace'],
+  },
+  'cloud-trace-log': {
+    id: 'cloud-trace-log',
+    pillar: 'eval',
+    title: 'Cloud Trace & Logging',
+    product: 'Cloud Trace & Cloud Logging',
+    role: 'Captures OpenTelemetry spans and audit logs',
+    summary: 'Collects OpenTelemetry Protocol (OTLP) spans and logs in Google Cloud, providing required traces for online Vertex AI Agent Evaluation.',
+    sources: ['obs-visibility', 'obs-ga', 'obs-env-content', 'alt-obs-otlp-endpoint'],
+  },
+  'log-router-pubsub': {
+    id: 'log-router-pubsub',
+    pillar: 'eval',
+    title: 'Log Router & Pub/Sub',
+    product: 'Log Router -> Pub/Sub -> Dataflow',
+    role: 'Streams audit logs to external pipelines',
+    summary: 'Routes aggregated Cloud Logging entries through Pub/Sub and Dataflow templates toward external Security Information and Event Management (SIEM) targets.',
+    sources: ['byo-siem-log-router', 'byo-siem-splunk', 'byo-siem-datadog'],
+  },
+  'external-siem': {
+    id: 'external-siem',
+    pillar: 'eval',
+    title: 'External SIEM (Datadog / Splunk)',
+    product: 'Datadog / Splunk / Google SecOps',
+    role: 'Customer enterprise security logging target',
+    summary: 'Ingests streamed Cloud Logging events in Datadog, Splunk HTTP Event Collector (HEC), or Google Security Operations (SecOps) Security Information and Event Management (SIEM).',
+    sources: ['byo-siem-splunk', 'byo-siem-datadog', 'byo-siem-secops', 'byo-obs-otel-collector'],
+  },
+};
+
+/**
+ * Resolves a clicked ComponentId or PillarId to its owning PillarId (SPEC-v3 section 7.1).
+ * @param {ComponentId | PillarId} id
+ * @param {Inputs} [inputs]
+ * @returns {PillarId}
+ */
+export function pillarOfComponent(id, inputs) {
+  if (PILLAR_IDS.includes(/** @type {PillarId} */ (id))) {
+    return /** @type {PillarId} */ (id);
+  }
+  if (id === 'caller' && inputs?.idpStack === 'byo-idp') {
+    return 'identity';
+  }
+  return COMPONENT_INFO[/** @type {ComponentId} */ (id)].pillar;
+}
 
 /** @type {Readonly<Record<Criticality, string>>} */
 export const CRITICALITY_NAMES = {
@@ -136,6 +524,64 @@ export const MULTI_REGION_NAMES = {
   auto: 'Automatic (by criticality)',
   single: 'Single region',
   multi: 'Multi-region',
+};
+
+/** @type {Readonly<Record<ModelMode, string>>} */
+export const MODEL_MODE_NAMES = {
+  'gemini-payg': 'Gemini Regional Pay-as-you-go',
+  'gemini-pt': 'Gemini Provisioned Throughput (PT)',
+  'gemini-global': 'Gemini Global Endpoint',
+  'model-garden-3p': 'Model Garden 3P MaaS (e.g. Claude)',
+  'external-llm': 'External LLM API (Non-Google)',
+};
+
+/** @type {Readonly<Record<MemoryMode, string>>} */
+export const MEMORY_MODE_NAMES = {
+  stateless: 'Stateless / External App State',
+  sessions: 'Agent Platform Sessions',
+  'memory-bank': 'Sessions + Memory Bank',
+  'external-dr': 'External Multi-Region State (Spanner/Firestore)',
+};
+
+/** @type {Readonly<Record<RagMode, string>>} */
+export const RAG_MODE_NAMES = {
+  none: 'None / Model Context Only',
+  'vertex-ai-search': 'Agent Search (Vertex AI Search + ACLs)',
+  'rag-engine': 'Vertex AI RAG Engine (RagManagedDb)',
+  'google-search': 'Grounding with Google Search (Web)',
+  'byo-vector': 'BYO Vector DB (AlloyDB / Spanner / pgvector)',
+};
+
+/** @type {Readonly<Record<EvalMode, string>>} */
+export const EVAL_MODE_NAMES = {
+  manual: 'Manual spot-checks only',
+  offline: 'Offline CI/CD Evaluations',
+  'online-offline': 'Offline CI/CD + Online Trace Monitors',
+};
+
+/** @type {Readonly<Record<EncryptionMode, string>>} */
+export const ENCRYPTION_NAMES = {
+  'google-managed': 'Google-managed encryption',
+  cmek: 'Cloud KMS (Customer-Managed Keys)',
+  ekm: 'Cloud EKM (External Key Manager)',
+};
+
+/** @type {Readonly<Record<SecretsStack, string>>} */
+export const SECRETS_STACK_NAMES = {
+  'gcp-native': 'GCP Native (Auth Manager / Secret Manager)',
+  'hashicorp-vault': 'HashiCorp Vault (Customer BYO)',
+};
+
+/** @type {Readonly<Record<IdpStack, string>>} */
+export const IDP_STACK_NAMES = {
+  'gcp-iam': 'Google Cloud IAM / Agent Identity',
+  'byo-idp': 'Okta / Microsoft Entra ID (Workforce & WIF)',
+};
+
+/** @type {Readonly<Record<SiemStack, string>>} */
+export const SIEM_STACK_NAMES = {
+  'cloud-native': 'Cloud Trace & Cloud Logging',
+  'byo-siem': 'Datadog / Splunk SIEM + OTel',
 };
 
 /** @type {Readonly<Record<PillarVerdict, string>>} */
@@ -188,7 +634,7 @@ export const PART_NAMES = {
   armor: {
     plain: 'Content screening',
     product: 'Model Armor',
-    line: 'A filter attached to a door that looks for attacks, leaked data and harmful content.',
+    line: 'A filter attached to a gateway that looks for attacks, leaked data and harmful content.',
     sources: ['arm-screens'],
   },
   governance: {
@@ -211,10 +657,7 @@ export const PART_NAMES = {
   },
 };
 
-/**
- * How a part reads in the middle of a sentence: "the exit door", "action rules".
- * @type {Readonly<Record<PartId, string>>}
- */
+/** @type {Readonly<Record<PartId, string>>} */
 export const PART_IN_SENTENCE = {
   identity: 'its own identity',
   gatewayIn: 'the ingress gateway',
@@ -227,29 +670,7 @@ export const PART_IN_SENTENCE = {
   telemetry: 'activity records',
 };
 
-/** @type {Readonly<Record<SvgNodeId, { plain: string, product?: string, line?: string }>>} */
-export const NODE_NAMES = {
-  caller: { plain: 'Caller', line: 'Who or what sends the agent a request.' },
-  deploy: { plain: PILLAR_NAMES.deploy.title, line: PILLAR_NAMES.deploy.line },
-  identity: { plain: PILLAR_NAMES.identity.title, line: PILLAR_NAMES.identity.line },
-  gateway: { plain: PILLAR_NAMES.gateway.title, line: PILLAR_NAMES.gateway.line },
-  guardrails: { plain: PILLAR_NAMES.guardrails.title, line: PILLAR_NAMES.guardrails.line },
-  tools: { plain: PILLAR_NAMES.tools.title, line: PILLAR_NAMES.tools.line },
-  catalog: { plain: PILLAR_NAMES.catalog.title, line: PILLAR_NAMES.catalog.line },
-  observe: { plain: PILLAR_NAMES.observe.title, line: PILLAR_NAMES.observe.line },
-  resilience: { plain: PILLAR_NAMES.resilience.title, line: PILLAR_NAMES.resilience.line },
-  'dest:model': { plain: 'AI model', line: 'The model the agent sends each request to.' },
-  'dest:mcp': { plain: 'Tool servers', product: 'MCP servers', line: 'Tool servers (MCP servers) the agent calls.' },
-  'dest:agent': { plain: 'Other agents', line: 'Other agents this agent calls.' },
-  'dest:api': { plain: 'Outside APIs', line: 'Outside APIs and services the agent calls directly.' },
-  'dest:google': { plain: 'Google Cloud data', line: 'BigQuery, Cloud Storage and the like.' },
-};
-
-/**
- * `product` is empty where the plain name is all there is.
- * Use `hostLabel` for the text of the sentence blank.
- * @type {Readonly<Record<Host, { plain: string, product: string }>>}
- */
+/** @type {Readonly<Record<Host, { plain: string, product: string }>>} */
 export const HOST_NAMES = {
   runtime: { plain: "Google's managed service", product: 'Agent Runtime' },
   cloudrun: { plain: 'serverless containers', product: 'Cloud Run' },
@@ -258,7 +679,6 @@ export const HOST_NAMES = {
 };
 
 /**
- * "Google's managed service (Agent Runtime)", "outside Google Cloud".
  * @param {Host} host
  * @param {boolean} [multiRegionActive]
  */
@@ -271,10 +691,7 @@ export function hostLabel(host, multiRegionActive = false) {
   return base;
 }
 
-/**
- * The short name used inside a reason: "Agent Runtime", "Cloud Run", "GKE", "outside Google Cloud".
- * @param {Host} host
- */
+/** @param {Host} host */
 export function hostShort(host) {
   const { plain, product } = HOST_NAMES[host];
   return product || plain;
@@ -291,7 +708,6 @@ export const FRAMEWORK_NAMES = {
   custom: 'custom code',
 };
 
-/** The short form for the diagram: "ADK", "LangGraph", "custom". */
 /** @type {Readonly<Record<Framework, string>>} */
 export const FRAMEWORK_SHORT = {
   adk: 'ADK',
@@ -311,7 +727,6 @@ export const CALLER_NAMES = {
   jobs: 'scheduled jobs',
 };
 
-/** The caller as the subject of a sentence, and as the label of the caller node. */
 /** @type {Readonly<Record<Callers, { subject: string, node: string }>>} */
 export const CALLER_WORDS = {
   app: { subject: 'A person using your app', node: 'People, through your app' },
@@ -330,9 +745,6 @@ export const SENSITIVITY_NAMES = {
 
 /** @type {Readonly<Record<'read'|'write', string>>} */
 export const ACTION_NAMES = { read: 'only reads', write: 'can change things' };
-
-/** @type {Readonly<Record<'google'|'external', string>>} */
-export const MODEL_NAMES = { google: 'a model on the platform', external: 'an outside AI model' };
 
 /** @type {Readonly<Record<'none'|'own'|'user', string>>} */
 export const CREDS_NAMES = { none: 'none needed', own: 'with its own keys', user: 'as the person who asked' };
@@ -372,7 +784,6 @@ export const MARK_WORDS = {
   na: 'does not apply',
 };
 
-/** The three cover columns of a destination row. */
 /** @type {Readonly<Record<'allowed'|'screened'|'judged', { head: string, part: PartId }>>} */
 export const COVER_NAMES = {
   allowed: { head: 'allowed', part: 'access' },
@@ -390,79 +801,46 @@ export const LEVEL_WORDS = {
 /** The heading over a source of kind 'none'. */
 export const NOT_IN_DOCS = 'Not in the documentation';
 
-/** @type {Readonly<Record<DestKind, SvgNodeId>>} */
-export const DEST_NODES = /** @type {any} */ ({
-  model: 'dest:model',
-  mcp: 'dest:mcp',
-  agent: 'dest:agent',
+/** @type {Readonly<Record<DestKind, ComponentId>>} */
+export const DEST_NODES = {
+  model: 'model-endpoint',
+  mcp: 'tools-mcp',
+  agent: 'dest:a2a',
   api: 'dest:api',
-  google: 'dest:google',
-  platform: 'dest:google',
-  blocked: 'dest:model',
-});
-
-/** Every SVG node that can be selected, in drawing order. */
-export const SVG_NODE_IDS = /** @type {readonly SvgNodeId[]} */ (Object.freeze(Object.keys(NODE_NAMES)));
-export const NODE_IDS = SVG_NODE_IDS;
+  google: 'dest:data',
+  platform: 'dest:data',
+  blocked: 'model-endpoint',
+};
 
 /**
- * Maps an SvgNodeId to the PillarId it opens in Explain, or null for caller/destinations.
- * @param {SvgNodeId} node
- * @returns {PillarId | null}
- */
-export function pillarOf(node) {
-  return PILLAR_IDS.includes(/** @type {PillarId} */ (node)) ? /** @type {PillarId} */ (node) : null;
-}
-
-/**
- * Legacy helper mapping a primary SVG node to a representative PartId.
- * @param {SvgNodeId} node
- * @returns {PartId | null}
- */
-export function partOf(node) {
-  switch (node) {
-    case 'identity':
-      return 'identity';
-    case 'gateway':
-      return 'gatewayOut';
-    case 'guardrails':
-      return 'armor';
-    case 'tools':
-    case 'catalog':
-      return 'registry';
-    case 'observe':
-      return 'telemetry';
-    default:
-      return null;
-  }
-}
-
-/**
- * Maps a low-level PartId to its v2 SVG pillar node.
+ * Maps a low-level PartId to its primary v3.1 ComponentId(s).
  * @param {PartId} part
- * @returns {SvgNodeId[]}
+ * @returns {ComponentId[]}
  */
 export function nodesOf(part) {
   switch (part) {
     case 'identity':
-    case 'auth':
       return ['identity'];
+    case 'auth':
+      return ['auth-manager'];
     case 'gatewayIn':
+      return ['gateway-in'];
     case 'gatewayOut':
+      return ['gateway-out'];
     case 'access':
-      return ['gateway'];
+      return ['access-uap'];
     case 'armor':
+      return ['model-armor'];
     case 'governance':
-      return ['guardrails'];
+      return ['semantic-gov'];
     case 'registry':
       return ['catalog'];
     case 'telemetry':
-      return ['observe'];
+      return ['cloud-trace-log'];
   }
 }
 
 /**
- * "1 tool server", "3 tool servers".
  * @param {number} n
  * @param {string} one
  * @param {string} [many]
@@ -472,7 +850,6 @@ export function count(n, one, many = `${one}s`) {
 }
 
 /**
- * "a", "a and b", "a, b and c".
  * @param {string[]} items
  * @param {string} [word]
  */

@@ -1,8 +1,8 @@
 // @ts-check
 /**
- * The details pane. Five views of one reference architecture:
- * Plan (criticality/SLA posture + 8 prescriptive pillars), Explain (#1/#2/#3 options + Why/When/When-Not),
- * Compare (Pin Baseline + 6 What-If triggers + delta diff), Checks (with fixes), Setup (ordered steps).
+ * The Right Architect Inspector. Five views of one reference architecture:
+ * Blueprint (posture + 10 prescriptive pillars), Explain (24 unique ComponentIds + owning pillar #1/#2/#3 options),
+ * Compare (Pin Baseline + What-If triggers + delta diff), Checks (with 1-click fixes), Setup (37 ordered steps).
  */
 import { fieldView } from './controls.js';
 import { h, icon, replace, setText } from './dom.js';
@@ -11,11 +11,11 @@ import { fieldFor, pillarOverrideKey } from './fields.js';
 import { haveTick } from './form.js';
 import { linkTerms, setTermText } from './glossary-view.js';
 import {
+  COMPONENT_INFO,
   COVER_NAMES,
   DEST_NODES,
   LEVEL_WORDS,
   MARK_WORDS,
-  NODE_NAMES,
   PART_NAMES,
   PILLAR_IDS,
   PILLAR_NAMES,
@@ -24,7 +24,7 @@ import {
   capitalize,
   count,
   nodesOf,
-  pillarOf,
+  pillarOfComponent,
 } from './names.js';
 import { firstDoc, sourcesToggle, uniqueIds } from './sources-view.js';
 
@@ -39,7 +39,8 @@ import { firstDoc, sourcesToggle, uniqueIds } from './sources-view.js';
  * @typedef {import('./types.js').PillarRecommendation} PillarRecommendation
  * @typedef {import('./types.js').PartId} PartId
  * @typedef {import('./types.js').HavePart} HavePart
- * @typedef {import('./types.js').SvgNodeId} SvgNodeId
+ * @typedef {import('./types.js').ComponentId} ComponentId
+ * @typedef {import('./types.js').ComponentInfo} ComponentInfo
  * @typedef {import('./types.js').InputKey} InputKey
  * @typedef {import('./types.js').SourceId} SourceId
  * @typedef {import('./types.js').Step} Step
@@ -49,7 +50,7 @@ import { firstDoc, sourcesToggle, uniqueIds } from './sources-view.js';
 
 /** @type {{ id: InspectorTab, label: string }[]} */
 const TABS = [
-  { id: 'plan', label: 'Plan' },
+  { id: 'blueprint', label: 'Blueprint' },
   { id: 'explain', label: 'Explain' },
   { id: 'compare', label: 'Compare' },
   { id: 'checks', label: 'Checks' },
@@ -71,14 +72,16 @@ const RANK_LABEL = { 1: '#1 Best Fit', 2: '#2 Runner-up', 3: '#3 Fallback' };
 /** The SVG pillar tone class per pillar, matching styles.css tokens. */
 /** @type {Record<PillarId, string>} */
 const PILLAR_TONE = {
-  deploy: 'tone-agent',
+  deploy: 'tone-deploy',
+  model: 'tone-model',
   identity: 'tone-identity',
-  gateway: 'tone-door',
-  guardrails: 'tone-armor',
-  tools: 'tone-auth',
-  catalog: 'tone-registry',
-  observe: 'tone-telemetry',
-  resilience: 'tone-access',
+  secrets: 'tone-secrets',
+  gateway: 'tone-gateway',
+  guardrails: 'tone-guardrails',
+  memory: 'tone-memory',
+  tools: 'tone-tools',
+  eval: 'tone-eval',
+  resilience: 'tone-resilience',
 };
 
 /** Project-level `have` parts that belong to a pillar's setup steps. */
@@ -88,22 +91,92 @@ const PILLAR_HAVE = {
   guardrails: ['armor', 'governance'],
 };
 
-/** The inputs that describe a non-pillar stop in the diagram. */
-/** @type {Partial<Record<SvgNodeId, InputKey[]>>} */
+/** The inputs most relevant when clicking each of the 32 diagram components. */
+/** @type {Partial<Record<ComponentId, InputKey[]>>} */
 const NODE_INPUTS = {
-  caller: ['callers'],
-  'dest:model': ['model'],
-  'dest:mcp': ['mcpServers', 'privateDest'],
-  'dest:agent': ['otherAgents'],
-  'dest:api': ['apis', 'creds'],
-  'dest:google': ['googleData'],
+  caller: ['callers', 'creds'],
+  'idp-byo': ['idpStack'],
+  'cloud-armor': ['host', 'criticality', 'untrusted'],
+  'global-alb': ['multiRegion', 'criticality', 'host'],
+  'gke-mcg': ['multiRegion', 'criticality', 'host'],
+  'cloudrun-facade': ['multiRegion', 'criticality', 'host'],
+  'apigee-edge': ['apis', 'actions', 'host'],
+  'gateway-in': ['host', 'framework', 'privateDest'],
+  'gateway-out': ['host', 'framework', 'privateDest'],
+  'access-uap': ['mcpServers', 'otherAgents', 'apis', 'host'],
+  'model-armor': ['untrusted', 'sensitivity', 'host', 'allowPreview'],
+  'semantic-gov': ['enableGovernance', 'actions', 'allowPreview', 'privateDest'],
+  compute: ['host', 'framework', 'region', 'criticality'],
+  identity: ['host', 'idpStack'],
+  'auth-manager': ['creds', 'secretsStack', 'framework', 'host'],
+  'secret-manager': ['secretsStack', 'creds', 'dataResidency', 'encryption'],
+  'hashicorp-vault': ['secretsStack', 'encryption', 'privateDest'],
+  'kms-ekm': ['encryption', 'dataResidency'],
+  sessions: ['memoryMode', 'dataResidency', 'encryption'],
+  'memory-bank': ['memoryMode', 'dataResidency', 'encryption'],
+  'spanner-dr': ['memoryMode', 'multiRegion', 'criticality', 'encryption'],
+  'tools-mcp': ['mcpServers', 'privateDest', 'creds', 'actions'],
+  'dest:a2a': ['otherAgents', 'privateDest', 'actions'],
+  'dest:api': ['apis', 'creds', 'privateDest', 'actions'],
+  'sandbox-exec': ['sandbox', 'privateDest'],
+  catalog: ['mcpServers', 'otherAgents', 'apis', 'host'],
+  'rag-grounding': ['ragMode', 'googleData', 'dataResidency', 'encryption', 'idpStack'],
+  'model-endpoint': ['modelMode', 'dataResidency', 'region'],
+  'dest:data': ['googleData', 'sensitivity', 'vpcsc'],
+  'eval-engine': ['evalMode', 'framework'],
+  'cloud-trace-log': ['evalMode', 'siemStack', 'framework'],
+  'log-router-pubsub': ['siemStack', 'evalMode', 'criticality'],
+  'external-siem': ['siemStack', 'evalMode', 'criticality'],
 };
 
 /**
- * Resolves which SVG node a check or step belongs to for highlighting and click-to-Explain.
+ * @param {ComponentId | PillarId | string | null | undefined} id
+ * @returns {id is PillarId}
+ */
+function isPillarId(id) {
+  return Boolean(id && PILLAR_IDS.includes(/** @type {PillarId} */ (id)));
+}
+
+/**
+ * Derives a clicked component's own launch stage from authoritative plan decisions/sources rather than inheriting a sibling option's stage.
+ * @param {ComponentInfo | null} component
+ * @param {import('./types.js').Plan} plan
+ * @param {import('./types.js').Stage} fallbackStage
+ * @returns {import('./types.js').Stage}
+ */
+function componentStage(component, plan, fallbackStage) {
+  if (!component) return fallbackStage;
+  if (component.id === 'auth-manager') return plan.decisions.auth.availability.stage;
+  if (component.id === 'identity') return plan.decisions.identity.availability.stage;
+  if (component.id === 'semantic-gov') return plan.decisions.governance.availability.stage;
+  if (component.id === 'model-armor') return plan.decisions.armor.availability.stage === 'unstated' ? 'ga' : plan.decisions.armor.availability.stage;
+  if (component.id === 'access-uap') return plan.decisions.access.availability.stage;
+  if (component.id === 'gateway-in') return plan.decisions.gatewayIn.availability.stage;
+  if (component.id === 'gateway-out') return plan.decisions.gatewayOut.availability.stage;
+  if (component.id === 'catalog') return plan.decisions.registry.availability.stage;
+  if (component.id === 'cloud-trace-log') return plan.decisions.telemetry.availability.stage;
+  if (component.id === 'rag-grounding') {
+    if (plan.inputs.ragMode === 'rag-engine') {
+      const gaRegions = new Set(['us-central1', 'us-east4', 'europe-west3', 'europe-west4']);
+      return gaRegions.has(plan.inputs.region) ? 'ga' : 'preview';
+    }
+    return 'ga';
+  }
+  if (/\(Limited Preview/i.test(component.product)) return 'limited';
+  if (/\(Preview\)/i.test(component.product) || component.sources.some((s) => s === 'gov-preview')) return 'preview';
+  if (component.id === 'hashicorp-vault' || component.id === 'external-siem') return 'unstated';
+  if (component.id === 'compute' || component.id === 'model-endpoint') return fallbackStage;
+  const doc = firstDoc(component.sources);
+  if (!doc) return 'unstated';
+  if (doc.stage === 'Preview') return 'preview';
+  return 'ga';
+}
+
+/**
+ * Resolves which diagram target a check or step belongs to for highlighting and click-to-Explain.
  * @param {PillarId | undefined} pillar
  * @param {PartId | undefined} part
- * @returns {SvgNodeId | undefined}
+ * @returns {ComponentId | PillarId | undefined}
  */
 function targetNode(pillar, part) {
   if (pillar) return pillar;
@@ -243,12 +316,12 @@ function setLinks(el, lead, items) {
 
 /**
  * @param {Actions} actions
- * @returns {View & { highlight: (node: SvgNodeId | null) => void }}
+ * @returns {View & { highlight: (node: ComponentId | PillarId | null) => void }}
  */
 export function createInspector(actions) {
   /** @type {Model | null} */
   let model = null;
-  /** @type {SvgNodeId | null} */
+  /** @type {ComponentId | PillarId | null} */
   let litNode = null;
 
   // ----- tabs -----
@@ -272,6 +345,17 @@ export function createInspector(actions) {
     ),
   );
   const tabList = h('div', { class: 'insp-tabs', role: 'tablist', 'aria-label': 'Details' }, ...tabButtons);
+  const collapseBtn = h(
+    'button',
+    {
+      type: 'button',
+      class: 'icon-button inspector-close',
+      'aria-label': 'Collapse inspector panel',
+      title: 'Collapse inspector panel',
+      onclick: () => actions.toggleRight(),
+    },
+    icon('panelRight'),
+  );
   tabList.addEventListener('keydown', (event) => {
     if (event.key !== 'ArrowRight' && event.key !== 'ArrowLeft') return;
     const index = TABS.findIndex((tab) => tab.id === model?.ui.tab);
@@ -336,7 +420,7 @@ export function createInspector(actions) {
       h(
         'span',
         { class: 'pillar-main' },
-        h('span', { class: 'pillar-top' }, h('span', { class: 'pillar-name', text: PILLAR_NAMES[pillar].title }), verdict, stage),
+        h('span', { class: 'pillar-top' }, h('span', { class: 'pillar-name', text: PILLAR_NAMES[pillar].title }), h('span', { class: 'pillar-badges' }, verdict, stage)),
         choice,
         runner,
       ),
@@ -350,17 +434,18 @@ export function createInspector(actions) {
     pillarRows.set(pillar, { item, btn, mark, verdict, stage, choice, runner });
     pillarList.append(item);
   }
-  const planView = h(
+  const blueprintView = h(
     'div',
-    { class: 'inspector-view', id: 'view-plan', role: 'tabpanel', 'aria-labelledby': 'insp-tab-plan' },
+    { class: 'inspector-view', id: 'view-blueprint', role: 'tabpanel', 'aria-labelledby': 'insp-tab-blueprint' },
     postureCard,
-    h('h2', { class: 'view-title plan-pillars-title', text: 'Eight architectural pillars' }),
+    h('h2', { class: 'view-title plan-pillars-title', text: 'Ten architectural pillars' }),
     pillarList,
   );
 
   /** @param {Model} next */
-  function renderPlan(next) {
-    const { resilience, pillarOrder, pillars } = next.now;
+  function renderBlueprint(next) {
+    const { resilience, pillarOrder, pillars, inputs } = next.now;
+    const litPillar = litNode ? pillarOfComponent(litNode, inputs) : null;
     setText(postureCrit, resilience.criticalityLabel);
     setText(postureTopo, resilience.topologyLabel);
     postureHa.hidden = resilience.haMode === 'single-region';
@@ -400,23 +485,23 @@ export function createInspector(actions) {
         setText(row.stage, STAGE_WORDS[opt.stage]);
         row.stage.className = `tag pillar-stage is-${opt.stage}`;
       }
-      setText(row.choice, isRec ? `${opt.name}` : `Defer until ${rec.deferTrigger}`);
+      setText(row.choice, isRec ? opt.name : /^defer\b/i.test(rec.deferTrigger) ? rec.deferTrigger : `Defer until ${rec.deferTrigger}`);
       const runnerUp = rec.options.find((item) => item.id !== opt.id && item.available) ?? rec.options[1];
       row.runner.hidden = !runnerUp;
       if (runnerUp) {
         setText(row.runner, `#${runnerUp.rank} alternative: ${runnerUp.shortName}`);
       }
       row.item.classList.toggle('is-deferred', !isRec);
-      row.item.classList.toggle('is-lit', litNode === pillar);
+      row.item.classList.toggle('is-lit', litPillar === pillar);
     }
   }
 
-  // ----- Explain: one pillar or stop -----
+  // ----- Explain: one pillar or component -----
   const back = h(
     'button',
     { type: 'button', class: 'link-button explain-back', onclick: () => actions.select(null) },
     icon('chevron'),
-    'All eight pillars',
+    'All ten pillars',
   );
 
   const indexList = h('ul', { class: 'part-index' });
@@ -444,7 +529,7 @@ export function createInspector(actions) {
   const emptyExplain = h(
     'div',
     { class: 'explain-empty' },
-    h('h2', { class: 'view-title', text: 'Eight architectural pillars' }),
+    h('h2', { class: 'view-title', text: 'Ten architectural pillars' }),
     h('p', { class: 'view-hint', text: 'Select any pillar or box in the diagram to inspect options, Service Level Agreements (SLA), and trade-offs.' }),
     indexList,
   );
@@ -453,7 +538,9 @@ export function createInspector(actions) {
   const title = h('h2', { class: 'explain-title' });
   const verdictTag = h('span', { class: 'tag explain-verdict' });
   const stageTag = h('span', { class: 'tag explain-stage' });
+  const componentMeta = h('p', { class: 'explain-product', hidden: true });
   const what = h('p', { class: 'explain-what' });
+  const componentPillarBar = h('div', { class: 'explain-component-pillar', hidden: true });
   const slaLine = h('p', { class: 'explain-sla' });
   const deferBanner = h('p', { class: 'explain-defer', hidden: true });
   const resilienceBox = h('div', { class: 'explain-resilience', hidden: true });
@@ -467,7 +554,7 @@ export function createInspector(actions) {
     hidden: true,
     onclick: () => {
       const node = model?.ui.selected;
-      const pillar = node ? pillarOf(node) : null;
+      const pillar = node ? pillarOfComponent(node, model?.now.inputs) : null;
       const key = pillar ? pillarOverrideKey(pillar) : null;
       if (pillar && key) actions.change(/** @type {any} */ ({ [key]: 'auto' }), { label: `${PILLAR_NAMES[pillar].short}: automatic` });
     },
@@ -501,14 +588,19 @@ export function createInspector(actions) {
   const onPath = h('p', { class: 'explain-links' });
   const toSetUp = h('p', { class: 'explain-links' });
 
+  const catalogNote = h('p', { class: 'explain-defer explain-catalog-note', hidden: true });
   const card = h(
     'div',
     { class: 'explain-card' },
     h('div', { class: 'explain-head' }, headMark, title, h('span', { class: 'explain-tags' }, verdictTag, stageTag)),
+    componentMeta,
     what,
+    componentPillarBar,
+    catalogNote,
     slaLine,
     deferBanner,
     resilienceBox,
+    covers,
     optionsHead,
     optionsList,
     deferActionSlot,
@@ -517,7 +609,6 @@ export function createInspector(actions) {
     changeHead,
     controls.el,
     haveSlot,
-    covers,
     explainSources.el,
     h('div', { class: 'explain-foot' }, onPath, toSetUp),
   );
@@ -571,20 +662,18 @@ export function createInspector(actions) {
 
     /** @type {HTMLElement | null} */
     let actionEl = null;
-    if (ovKey) {
-      if (isSelected) {
-        actionEl = h('span', { class: 'tag is-active-choice', text: 'Active option' });
-      } else {
-        const targetVal = `opt${opt.rank}`;
-        actionEl = h('button', {
-          type: 'button',
-          class: 'btn-tonal option-pick',
-          text: `Choose #${opt.rank}`,
-          disabled: !opt.available,
-          title: opt.unavailableReason ?? `Use ${opt.shortName}`,
-          onclick: () => actions.change(/** @type {any} */ ({ [ovKey]: targetVal }), { label: `${PILLAR_NAMES[pillar].short}: ${opt.shortName}` }),
-        });
-      }
+    if (isSelected) {
+      actionEl = h('span', { class: 'tag is-active-choice', text: 'Current choice' });
+    } else if (ovKey) {
+      const targetVal = `opt${opt.rank}`;
+      actionEl = h('button', {
+        type: 'button',
+        class: 'btn-tonal option-pick',
+        text: `Choose #${opt.rank}`,
+        disabled: !opt.available,
+        title: opt.unavailableReason ?? `Use ${opt.shortName}`,
+        onclick: () => actions.change(/** @type {any} */ ({ [ovKey]: targetVal }), { label: `${PILLAR_NAMES[pillar].short}: ${opt.shortName}` }),
+      });
     } else if (opt.selectPatch) {
       const patch = opt.selectPatch;
       actionEl = h('button', {
@@ -595,11 +684,9 @@ export function createInspector(actions) {
         title: opt.unavailableReason ?? `Switch inputs to ${opt.shortName}`,
         onclick: () => actions.change(patch, { label: `Switch to ${opt.shortName}` }),
       });
-    } else if (isSelected) {
-      actionEl = h('span', { class: 'tag is-active-choice', text: 'Active option' });
     }
 
-    const stageLabel = opt.stage === 'ga' ? '' : STAGE_WORDS[opt.stage];
+    const stageLabel = opt.stage === 'ga' || opt.stage === 'unstated' ? '' : STAGE_WORDS[opt.stage];
     return h(
       'li',
       { class: `option-card${isSelected ? ' is-selected' : ''}${opt.available ? '' : ' is-unavailable'}` },
@@ -620,30 +707,126 @@ export function createInspector(actions) {
   }
 
   /**
+   * Renders Explain for either a clicked PillarId or a specific ComponentId (showing component details + owning pillar).
    * @param {PillarId} pillar
+   * @param {ComponentInfo | null} component
    * @param {Model} next
    */
-  function renderPillar(pillar, next) {
+  function renderExplainTarget(pillar, component, next) {
     const rec = next.now.pillars[pillar];
-    const { plan, steps, checks, resilience } = next.now;
+    const { plan, steps, checks, resilience, inputs } = next.now;
     const isRec = rec.verdict === 'recommended';
     const opt = rec.selectedOption;
 
     headMark.className = `mark ${isRec ? 'mark-needed' : 'mark-not-needed'} ${PILLAR_TONE[pillar]}`;
-    setText(title, PILLAR_NAMES[pillar].title);
+    setText(title, component ? component.title : PILLAR_NAMES[pillar].title);
     setText(verdictTag, VERDICT_WORDS[rec.verdict]);
     verdictTag.className = `tag explain-verdict ${isRec ? 'is-recommended' : 'is-deferred'}`;
-    setText(stageTag, STAGE_WORDS[opt.stage]);
-    stageTag.className = `tag explain-stage is-${opt.stage}`;
-    stageTag.hidden = !isRec;
+    const shownStage = componentStage(component, plan, opt.stage);
+    setText(stageTag, STAGE_WORDS[shownStage]);
+    stageTag.className = `tag explain-stage is-${shownStage}`;
+    stageTag.hidden = (!isRec && !component) || shownStage === 'unstated';
 
-    setTermText(what, PILLAR_NAMES[pillar].line, actions);
+    const identityComp = pillar === 'identity' && !component ? COMPONENT_INFO.identity : null;
+    const shownMeta = component ?? identityComp;
+    componentMeta.hidden = !shownMeta;
+    componentPillarBar.hidden = !component;
+    if (component) {
+      setText(componentMeta, `${component.product} · ${component.role}`);
+      setTermText(what, component.summary, actions);
+      const pillarSig = `${component.id}:${pillar}:${component.sources.join(',')}`;
+      if (componentPillarBar.dataset.sig !== pillarSig) {
+        componentPillarBar.dataset.sig = pillarSig;
+        replace(
+          componentPillarBar,
+          h('span', { class: 'links-lead', text: 'Owning pillar: ' }),
+          h('button', {
+            type: 'button',
+            class: 'link-button',
+            text: PILLAR_NAMES[pillar].title,
+            title: `Inspect all options for ${PILLAR_NAMES[pillar].title}`,
+            onclick: () => actions.select(pillar),
+          }),
+          component.sources.length ? sourceButton(component.sources, actions) : null,
+        );
+      }
+    } else {
+      if (identityComp) setText(componentMeta, `${identityComp.product} · ${identityComp.role}`);
+      if (componentPillarBar.dataset.sig) {
+        componentPillarBar.dataset.sig = '';
+        componentPillarBar.replaceChildren();
+      }
+      setTermText(what, PILLAR_NAMES[pillar].line, actions);
+    }
+
+    let noteText = '';
+    /** @type {SourceId[]} */
+    let extraSources = [];
+    if (component?.id === 'catalog') {
+      noteText =
+        plan.apigeeExtProc || opt.id === 'tools-apigee-mcp'
+          ? 'Catalog registration syncs Apigee API Hub tools and endpoints with Agent Registry so IAM Unified Access Policies and Auth Manager bindings reference named targets.'
+          : inputs.host === 'runtime'
+            ? 'Deploying to Agent Runtime auto-registers the agent into Agent Registry; tool servers (MCP) and peer agents are registered with the CLI or console and bound to Auth Manager.'
+            : 'Agents and tool servers running outside Agent Runtime register manually in Agent Registry so access rules reference named endpoints.';
+      extraSources = ['reg-auto-runtime', 'reg-directory', 'reg-binding-auth', 'alt-cat-apigee-hub-sync-registry'];
+    } else if (pillar === 'identity' || component?.id === 'auth-manager' || component?.id === 'hashicorp-vault') {
+      if (inputs.secretsStack === 'hashicorp-vault') {
+        noteText =
+          'Federated (SPIFFE / OIDC, secretless) auth lets workloads authenticate directly with HashiCorp Vault (HCV) via JWT/OIDC auth matching the SPIFFE subject claim (plus Egress Gateway allowlist) to obtain short-lived leases for non-SPIFFE 3P services.';
+        extraSources = ['c-byo-hcv', 'gw-egress-default-deny', 'id-spiffe-id', 'alt-id-wif-external'];
+      } else if (inputs.host === 'runtime' && inputs.framework === 'adk') {
+        noteText =
+          inputs.creds === 'user'
+            ? 'Federated (SPIFFE / OIDC, secretless) authenticates directly to SPIFFE/IAM-aware Google Cloud targets, while Brokered (Auth Manager + Google-managed vault) exchanges SPIFFE + Agent Registry bindings into user-delegated 3-legged OAuth (requiring caller consent UI) across Egress Gateway for non-SPIFFE 3P services.'
+            : inputs.creds === 'own'
+              ? 'Federated (SPIFFE / OIDC, secretless) authenticates directly to SPIFFE/IAM-aware Google Cloud targets, while Brokered (Auth Manager + Google-managed vault) exchanges SPIFFE + Agent Registry bindings into app-only 2-legged OAuth or API keys for non-SPIFFE 3P services.'
+              : 'Federated (SPIFFE / OIDC, secretless) authenticates directly with Secure Production Identity Framework for Everyone (SPIFFE) X.509 identity (24-hour renewal) to IAM/SPIFFE-aware targets; switch to Brokered Auth Manager when calling non-SPIFFE 3P APIs.';
+        extraSources = ['id-spiffe-id', 'id-24-hours', 'id-agent-authenticates', 'id-attaches-credential', 'id-regions', 'am-3lo-vault', 'reg-binding-auth', 'am-2lo-when', 'am-3lo-when', 'am-3lo-consent', ...plan.decisions.auth.availability.disagrees];
+      } else {
+        noteText =
+          'Federated (IAM / Workload Identity Federation (WIF), secretless) handles Google Cloud and OIDC-aware targets, while Secret Manager stores brokered API keys and OAuth secrets for non-SPIFFE 3P services.';
+        extraSources = ['alt-id-run-service-identity', 'alt-id-gke-wif', 'alt-sec-secret-manager'];
+      }
+    } else if (component?.id === 'semantic-gov') {
+      noteText =
+        'Semantic Governance is in Preview, requires VPC peering / private gateway setup, and disables response streaming on governed paths.';
+      extraSources = ['gov-preview', 'gov-gateway-vpc', 'gov-no-streaming'];
+    } else if (component?.id === 'tools-mcp') {
+      noteText =
+        'Google Cloud MCP servers honor SPIFFE / IAM or Identity-Aware Proxy (IAP) user grants (and service-account OIDC impersonation on Cloud Run); non-SPIFFE 3P MCP servers receive credentials via Auth Manager or Secret Manager.';
+      extraSources = ['iam-iap-mcp-user', 'iam-iap-run-invoker', 'reg-cmd-cloud-run-mcp-flag', 'c-cloudrun-mcp-sa-impersonation'];
+    } else if (component?.id === 'rag-grounding') {
+      if (inputs.ragMode === 'rag-engine') {
+        noteText =
+          'Vertex AI RAG Engine provides managed ingestion, chunking, and retrieval (RagManagedDb backed by Cloud Spanner by default), supports VPC Service Controls and Customer-Managed Encryption Keys (CMEK), and does not support Data Residency or Access Transparency (AXT). Unlike Memory Bank, RAG indexes static corpora rather than per-user memories.';
+        extraSources = ['rag-overview', 'rag-regions-allowlist', 'rag-security-controls', 'rag-cmek-limitations', 'rag-vector-db-choices', 'rag-manageddb-spanner', 'rag-sdk-connect', 'mem-vs-rag'];
+      } else if (inputs.ragMode === 'google-search') {
+        noteText =
+          'Grounding with Google Search connects Gemini to live public web results only; use Agent Search or RAG Engine for private enterprise documents.';
+        extraSources = ['rag-search-google-grounding', 'mem-vs-rag'];
+      } else if (inputs.ragMode === 'byo-vector') {
+        noteText =
+          'Bring-your-own vector store (AlloyDB for PostgreSQL ScaNN, Cloud SQL pgvector, or Cloud Spanner vector search) pairs existing SQL row-level security with vector retrieval inside your VPC.';
+        extraSources = ['rag-byo-alloydb-pgvector', 'rag-byo-alloydb-scann', 'rag-byo-cloudsql-pgvector', 'rag-byo-spanner-vector', 'mem-vs-rag'];
+      } else {
+        noteText =
+          'Agent Search (formerly Vertex AI Search) provides a 99.9% Service Level Agreement (SLA), us/eu/global residency, Cloud KMS CMEK, VPC Service Controls, and Preview per-user document Access Control Lists (ACL) via Customer Identity Provider / Workforce Identity Federation. Distinct from Memory Bank.';
+        extraSources = ['rag-search-rename', 'rag-search-grounding', 'rag-search-acl', 'rag-search-locations', 'rag-search-cmek', 'rag-search-vpcsc', 'rag-search-sla', 'mem-vs-rag'];
+      }
+    }
+    catalogNote.hidden = !noteText;
+    if (noteText) {
+      setTermText(catalogNote, noteText, actions);
+    }
+
     setText(slaLine, `Verified Service Level Agreement (SLA): ${opt.sla}`);
     slaLine.hidden = false;
 
     deferBanner.hidden = isRec;
     if (!isRec) {
-      setTermText(deferBanner, `Defer until ${rec.deferTrigger}. Ranked options remain ready below when you cross this threshold.`, actions);
+      const deferLine = /^defer\b/i.test(rec.deferTrigger) ? rec.deferTrigger : `Defer until ${rec.deferTrigger}`;
+      setTermText(deferBanner, `${deferLine}. Ranked options remain ready below when you cross this threshold.`, actions);
     }
 
     resilienceBox.hidden = pillar !== 'resilience';
@@ -665,7 +848,54 @@ export function createInspector(actions) {
       );
     }
 
+    const matchedDests = component ? plan.destinations.filter((item) => DEST_NODES[item.kind] === component.id) : [];
+    covers.hidden = matchedDests.length === 0;
+    if (matchedDests.length) {
+      const rows = matchedDests.flatMap((dest) =>
+        /** @type {const} */ (['allowed', 'screened', 'judged']).map((key) => ({
+          destLabel: matchedDests.length > 1 ? capitalize(dest.label) : '',
+          key,
+          cover: dest.covers[key],
+        })),
+      );
+      const signature = rows.map(({ destLabel, key, cover }) => `${destLabel}:${key}:${cover.mark}:${cover.text}`).join('|');
+      if (covers.dataset.key !== signature) {
+        covers.dataset.key = signature;
+        covers.replaceChildren(
+          ...rows.map(({ destLabel, key, cover }) => {
+            const text = h('span', { class: 'cover-text' });
+            text.append(...linkTerms(cover.text, actions));
+            const target = key === 'allowed' ? 'gateway' : 'guardrails';
+            return h(
+              'li',
+              { class: 'dest-cover' },
+              h('span', { class: `cover-mark is-${cover.mark}`, 'aria-hidden': 'true' }),
+              h(
+                'div',
+                { class: 'cover-body' },
+                h(
+                  'span',
+                  { class: 'cover-head' },
+                  h('button', {
+                    type: 'button',
+                    class: 'link-button',
+                    text: destLabel ? `${destLabel}: ${COVER_NAMES[key].head}` : capitalize(COVER_NAMES[key].head),
+                    title: `Explain ${PILLAR_NAMES[target].short.toLowerCase()}`,
+                    onclick: () => actions.select(target),
+                  }),
+                  h('span', { class: 'cover-word', text: MARK_WORDS[cover.mark] }),
+                ),
+                text,
+                cover.sources.length ? sourceButton(cover.sources, actions) : null,
+              ),
+            );
+          }),
+        );
+      }
+    }
+
     const ovKey = pillarOverrideKey(pillar);
+    setText(optionsTitle, component ? `Pillar options (${PILLAR_NAMES[pillar].short})` : 'Ranked options');
     resetAutoBtn.hidden = !ovKey || rec.override === 'auto';
     optionsHead.hidden = optionsList.hidden = false;
     const optSig = `${pillar}:${rec.verdict}:${rec.override}:${opt.id}:${rec.options.map((o) => `${o.id}:${o.available}:${o.sla}`).join('|')}`;
@@ -704,7 +934,8 @@ export function createInspector(actions) {
 
     const related = checks.filter((check) => {
       const target = targetNode(check.pillar, check.part);
-      return target === pillar && check.level !== 'info';
+      if (!target || check.level === 'info') return false;
+      return pillarOfComponent(target, inputs) === pillar;
     });
     const relatedKey = related.map((check) => `${check.id}:${check.title}:${check.text}:${check.fixes.map((fix) => fix.label).join('/')}`).join('|');
     if (partChecks.dataset.key !== relatedKey) {
@@ -713,7 +944,10 @@ export function createInspector(actions) {
     }
     partChecks.hidden = related.length === 0;
 
-    const hasControls = controls.update(rec.decidedBy, next);
+    const inputKeys = component
+      ? Array.from(new Set([...(NODE_INPUTS[component.id] ?? []), ...rec.decidedBy]))
+      : rec.decidedBy;
+    const hasControls = controls.update(inputKeys, next);
     const haveList = PILLAR_HAVE[pillar] ?? [];
     haveSlot.hidden = haveList.length === 0;
     if (haveList.length) {
@@ -734,10 +968,17 @@ export function createInspector(actions) {
     }
     changeHead.hidden = !hasControls && haveSlot.hidden;
 
-    covers.hidden = true;
-    explainSources.set(uniqueIds([...rec.sources, ...opt.sources, ...rec.guide.sources]));
+    explainSources.set(uniqueIds([...(component?.sources ?? []), ...extraSources, ...rec.sources, ...opt.sources, ...rec.guide.sources]));
 
-    const hops = plan.flow.map((hop, index) => ({ hop, index })).filter(({ hop }) => hop.pillar === pillar || hop.nodes.includes(pillar));
+    const exactHops = component
+      ? plan.flow.map((hop, index) => ({ hop, index })).filter(({ hop }) => hop.nodes.includes(component.id))
+      : [];
+    const hops =
+      exactHops.length > 0
+        ? exactHops
+        : plan.flow
+            .map((hop, index) => ({ hop, index }))
+            .filter(({ hop }) => hop.pillar === pillar || hop.nodes.some((n) => pillarOfComponent(n, inputs) === pillar));
     onPath.hidden = hops.length === 0;
     setLinks(
       onPath,
@@ -752,7 +993,10 @@ export function createInspector(actions) {
 
     const mine = steps.filter((step) => {
       if (step.pillars?.includes(pillar)) return true;
-      return step.parts.some((part) => nodesOf(part)[0] === pillar);
+      return step.parts.some((part) => {
+        const comp = nodesOf(part)[0];
+        return comp ? pillarOfComponent(comp, inputs) === pillar : false;
+      });
     });
     toSetUp.hidden = mine.length === 0;
     setLinks(
@@ -770,92 +1014,7 @@ export function createInspector(actions) {
     );
   }
 
-  /**
-   * Non-pillar stop: caller or destination.
-   * @param {SvgNodeId} node
-   * @param {Model} next
-   */
-  function renderStop(node, next) {
-    const { plan } = next.now;
-    const names = NODE_NAMES[node];
-    /** @type {Destination | undefined} */
-    const destination = plan.destinations.find((item) => DEST_NODES[item.kind] === node);
-
-    headMark.className = 'mark mark-plain';
-    setText(title, destination ? capitalize(destination.label) : names.plain);
-    verdictTag.className = 'tag explain-verdict';
-    const isMissingDest = node.startsWith('dest:') && !destination;
-    verdictTag.hidden = !isMissingDest;
-    if (isMissingDest) setText(verdictTag, 'not in this plan');
-    stageTag.hidden = true;
-    setTermText(what, names.line ?? '', actions);
-    slaLine.hidden = true;
-    deferBanner.hidden = true;
-    resilienceBox.hidden = true;
-    optionsHead.hidden = optionsList.hidden = deferActionSlot.hidden = true;
-    guideBox.hidden = true;
-    partChecks.hidden = true;
-    haveSlot.hidden = true;
-    toSetUp.hidden = true;
-
-    covers.hidden = !destination;
-    if (destination) {
-      const rows = /** @type {const} */ (['allowed', 'screened', 'judged']).map((key) => ({ key, cover: destination.covers[key] }));
-      const signature = rows.map(({ key, cover }) => `${key}:${cover.mark}:${cover.text}`).join('|');
-      if (covers.dataset.key !== signature) {
-        covers.dataset.key = signature;
-        covers.replaceChildren(
-          ...rows.map(({ key, cover }) => {
-            const text = h('span', { class: 'cover-text' });
-            text.append(...linkTerms(cover.text, actions));
-            const target = key === 'allowed' ? 'gateway' : 'guardrails';
-            return h(
-              'li',
-              { class: 'dest-cover' },
-              h('span', { class: `cover-mark is-${cover.mark}`, 'aria-hidden': 'true' }),
-              h(
-                'div',
-                { class: 'cover-body' },
-                h(
-                  'span',
-                  { class: 'cover-head' },
-                  h('button', {
-                    type: 'button',
-                    class: 'link-button',
-                    text: capitalize(COVER_NAMES[key].head),
-                    title: `Explain ${PILLAR_NAMES[target].short.toLowerCase()}`,
-                    onclick: () => actions.select(target),
-                  }),
-                  h('span', { class: 'cover-word', text: MARK_WORDS[cover.mark] }),
-                ),
-                text,
-                cover.sources.length ? sourceButton(cover.sources, actions) : null,
-              ),
-            );
-          }),
-        );
-      }
-    }
-
-    const keys = NODE_INPUTS[node] ?? [];
-    changeHead.hidden = !controls.update(keys, next);
-    explainSources.set(destination ? destination.sources : []);
-
-    const hops = plan.flow.map((hop, index) => ({ hop, index })).filter(({ hop }) => hop.nodes.includes(node));
-    onPath.hidden = hops.length === 0;
-    setLinks(
-      onPath,
-      'On the request path: ',
-      hops.map(({ hop, index }) => ({
-        key: hop.id,
-        label: hop.title,
-        title: 'Follow a request from this stop',
-        onPick: () => actions.setUi({ hop: index }),
-      })),
-    );
-  }
-
-  /** @type {SvgNodeId | null} */
+  /** @type {ComponentId | PillarId | null} */
   let shownNode = null;
 
   /** @param {Model} next */
@@ -864,18 +1023,19 @@ export function createInspector(actions) {
     emptyExplain.hidden = node !== null;
     card.hidden = back.hidden = node === null;
     if (node === null) {
+      const litPillar = litNode ? pillarOfComponent(litNode, next.now.inputs) : null;
       for (const [pillar, row] of indexRows) {
         const rec = next.now.pillars[pillar];
         const isRec = rec.verdict === 'recommended';
         row.mark.className = `mark ${isRec ? 'mark-needed' : 'mark-not-needed'} ${PILLAR_TONE[pillar]}`;
         setText(row.status, isRec ? rec.selectedOption.shortName : 'Deferred');
-        row.row.classList.toggle('is-lit', litNode === pillar);
+        row.row.classList.toggle('is-lit', litPillar === pillar);
       }
     } else {
-      const pillar = pillarOf(node);
+      const component = isPillarId(node) ? null : COMPONENT_INFO[node];
+      const pillar = pillarOfComponent(node, next.now.inputs);
       card.dataset.node = node;
-      if (pillar) renderPillar(pillar, next);
-      else renderStop(node, next);
+      renderExplainTarget(pillar, component, next);
     }
     if (shownNode !== node) {
       shownNode = node;
@@ -997,6 +1157,9 @@ export function createInspector(actions) {
       diff.stepsDelta.added.length === 0 &&
       diff.stepsDelta.removed.length === 0;
 
+    keepBtn.hidden = noDiff;
+    restoreBtn.textContent = noDiff ? 'Unpin Baseline' : 'Restore Baseline';
+
     if (noDiff) {
       deltaBox.replaceChildren(
         h('p', { class: 'empty compare-same', text: 'Current plan matches your pinned baseline. Change any input or pick a What-If trigger below.' }),
@@ -1013,7 +1176,7 @@ export function createInspector(actions) {
           'ul',
           { class: 'delta-list' },
           ...diff.changedInputs.map((item) =>
-            h('li', { class: 'delta-row' }, h('strong', { text: `${item.label}: ` }), `${item.from} -> ${item.to}`),
+            h('li', { class: 'delta-row' }, h('strong', { text: `${item.label}: ` }), `${item.from} → ${item.to}`),
           ),
         ),
       );
@@ -1025,7 +1188,7 @@ export function createInspector(actions) {
           'ul',
           { class: 'delta-list' },
           ...diff.resilienceChanges.map((item) =>
-            h('li', { class: 'delta-row' }, h('strong', { text: `${item.field}: ` }), `${item.from} -> ${item.to}`),
+            h('li', { class: 'delta-row' }, h('strong', { text: `${item.field}: ` }), `${item.from} → ${item.to}`),
           ),
         ),
       );
@@ -1051,7 +1214,7 @@ export function createInspector(actions) {
                   onclick: () => actions.select(item.pillar),
                 },
               ),
-              h('p', { class: 'delta-shift', text: `${fromText} -> ${toText}` }),
+              h('p', { class: 'delta-shift', text: `${fromText} → ${toText}` }),
               item.reason ? h('p', { class: 'delta-reason', text: item.reason }) : null,
             );
           }),
@@ -1082,7 +1245,7 @@ export function createInspector(actions) {
       const stepLabel = (/** @type {import('./types.js').StepId} */ id) => titles.get(id) ?? id;
       blocks.push(
         h('h3', { class: 'section-label', text: 'Setup steps' }),
-        h('p', { class: 'delta-steps', text: `${diff.stepsDelta.fromCount} -> ${diff.stepsDelta.toCount} steps` }),
+        h('p', { class: 'delta-steps', text: `${diff.stepsDelta.fromCount} → ${diff.stepsDelta.toCount} steps` }),
       );
       if (diff.stepsDelta.added.length || diff.stepsDelta.removed.length) {
         blocks.push(
@@ -1151,24 +1314,29 @@ export function createInspector(actions) {
   /**
    * @param {Step} step
    * @param {number} number
+   * @param {import('./types.js').Inputs} inputs
    */
-  const stepItem = (step, number) => {
+  const stepItem = (step, number, inputs) => {
     const page = firstDoc([...step.commands.flatMap((command) => command.sources), ...step.sources]);
     const commandUrl = step.commands.find((command) => command.url)?.url ?? page?.url ?? '';
+    const allNone = step.commands.every((command) => command.tool === 'none');
     const preview = h(
       'details',
       { class: 'why step-commands' },
-      h('summary', null, step.commands.every((command) => command.tool === 'none') ? 'What to do' : `Commands (${step.commands.length})`, icon('chevron')),
-      ...step.commands.map((command) =>
-        command.tool === 'none'
-          ? h('p', { class: 'step-none', text: command.code })
-          : h(
-              'div',
-              { class: 'step-command' },
-              h('span', { class: 'step-tool', text: command.file ? `${TOOL_WORDS[command.tool]}: ${command.file}` : TOOL_WORDS[command.tool] }),
-              h('pre', { class: 'code', tabindex: '0' }, h('code', { text: command.code })),
-            ),
-      ),
+      h('summary', null, allNone ? 'Architecture guidance' : `Commands (${step.commands.length})`, icon('chevron')),
+      ...step.commands.map((command) => {
+        if (command.tool === 'none') {
+          const note = h('p', { class: 'step-none' });
+          note.append(...linkTerms(command.code, actions));
+          return h('div', { class: 'step-none-card' }, h('span', { class: 'tag is-guidance', text: 'Guidance (no single CLI command)' }), note);
+        }
+        return h(
+          'div',
+          { class: 'step-command' },
+          h('span', { class: 'step-tool', text: command.file ? `${TOOL_WORDS[command.tool]}: ${command.file}` : TOOL_WORDS[command.tool] }),
+          h('pre', { class: 'code', tabindex: '0' }, h('code', { text: command.code })),
+        );
+      }),
       step.terraform.length
         ? h('p', { class: 'step-terraform' }, 'Terraform: ', ...step.terraform.flatMap((name, index) => [index ? ', ' : '', h('code', { text: name })]))
         : null,
@@ -1188,7 +1356,8 @@ export function createInspector(actions) {
           ...(step.pillars ?? []),
           ...step.parts
             .map((part) => nodesOf(part)[0])
-            .filter(/** @returns {n is PillarId} */ (n) => Boolean(n && pillarOf(n))),
+            .filter(/** @returns {n is ComponentId} */ (n) => Boolean(n))
+            .map((comp) => pillarOfComponent(comp, inputs)),
         ]),
       )
     );
@@ -1234,13 +1403,13 @@ export function createInspector(actions) {
 
   /** @param {Model} next */
   function renderSetup(next) {
-    const { steps } = next.now;
+    const { steps, inputs } = next.now;
     const key = steps
       .map((step) => `${step.id}:${step.title}:${step.done}:${step.fixedAtCreate}:${step.why}:${step.commands.map((command) => `${command.tool}${command.code.length}${command.code.slice(0, 80)}`).join('/')}`)
       .join('|');
     if (key !== stepsKey) {
       stepsKey = key;
-      stepList.replaceChildren(...steps.map((step, index) => stepItem(step, index + 1)));
+      stepList.replaceChildren(...steps.map((step, index) => stepItem(step, index + 1, inputs)));
     }
     const left = steps.filter((step) => !step.done).length;
     const done = steps.length - left;
@@ -1259,24 +1428,34 @@ export function createInspector(actions) {
     }
   }
 
-  /** Lights the rows that belong to the pillar under the pointer in the diagram. */
+  /** Lights the rows that belong to the component or pillar under the pointer in the diagram. */
   function applyLit() {
+    const litPillar = litNode ? pillarOfComponent(litNode, model?.now.inputs) : null;
     for (const item of Array.from(stepList.children)) {
-      if (item instanceof HTMLElement) item.classList.toggle('is-lit', litNode !== null && (item.dataset.pillars ?? '').split(' ').includes(litNode));
+      if (item instanceof HTMLElement) {
+        item.classList.toggle('is-lit', litPillar !== null && (item.dataset.pillars ?? '').split(' ').includes(litPillar));
+      }
     }
     for (const group of groups) {
       for (const item of Array.from(group.list.children)) {
-        if (item instanceof HTMLElement) item.classList.toggle('is-lit', litNode !== null && item.dataset.pillar === litNode);
+        if (item instanceof HTMLElement) {
+          const itemTarget = /** @type {ComponentId | PillarId | ''} */ (item.dataset.pillar ?? '');
+          const itemPillar = itemTarget ? pillarOfComponent(itemTarget, model?.now.inputs) : null;
+          item.classList.toggle(
+            'is-lit',
+            litNode !== null && (itemTarget === litNode || (isPillarId(litNode) && itemPillar === litNode) || itemTarget === litPillar),
+          );
+        }
       }
     }
-    for (const [pillar, row] of pillarRows) row.item.classList.toggle('is-lit', litNode === pillar);
-    for (const [pillar, row] of indexRows) row.row.classList.toggle('is-lit', litNode === pillar);
+    for (const [pillar, row] of pillarRows) row.item.classList.toggle('is-lit', litPillar === pillar);
+    for (const [pillar, row] of indexRows) row.row.classList.toggle('is-lit', litPillar === pillar);
   }
 
-  const body = h('div', { class: 'inspector-body' }, planView, explainView, compareView, checksView, setupView);
-  const el = h('div', { class: 'inspector' }, h('div', { class: 'inspector-head' }, tabList), body);
+  const body = h('div', { class: 'inspector-body' }, blueprintView, explainView, compareView, checksView, setupView);
+  const el = h('div', { class: 'inspector' }, h('div', { class: 'inspector-head' }, tabList, collapseBtn), body);
   /** @type {Record<InspectorTab, HTMLElement>} */
-  const views = { plan: planView, explain: explainView, compare: compareView, checks: checksView, setup: setupView };
+  const views = { blueprint: blueprintView, explain: explainView, compare: compareView, checks: checksView, setup: setupView };
   /** @type {InspectorTab | null} */
   let shownTab = null;
 
@@ -1302,7 +1481,7 @@ export function createInspector(actions) {
         shownTab = ui.tab;
         body.scrollTop = 0;
       }
-      renderPlan(next);
+      renderBlueprint(next);
       renderExplain(next);
       renderCompare(next);
       renderChecks(next);

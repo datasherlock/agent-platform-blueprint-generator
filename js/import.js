@@ -23,7 +23,8 @@
  * @property {string} text
  *
  * @typedef {'identity'|'bindOut'|'bindIn'|'yamlOut'|'yamlIn'|'doorImport'|'registry'|'policy'|'binding'
- *   |'armor'|'governance'|'vault'|'telemetry'|'watchOnly'|'egressor'} Signal
+ *   |'armor'|'governance'|'vault'|'telemetry'|'watchOnly'|'egressor'
+ *   |'secretManager'|'cmek'|'memorySession'|'sandbox'|'otlp'|'provisioned'} Signal
  *
  * @typedef {Object} Rule
  * @property {string} marker
@@ -75,6 +76,33 @@ export const MARKERS = Object.freeze([
   ...RULES.map(({ marker, fact }) => Object.freeze({ marker, fact })),
   Object.freeze({ marker: LOCATION_MARKER, fact: 'gw-cmd-egress-import' }),
 ]);
+
+/**
+ * Additional v3 config markers for Secret Manager, Cloud KMS/EKM, Sessions/Memory Bank,
+ * Provisioned Throughput, Agent Sandbox, and OTLP Cloud Trace (recognized during paste audits
+ * without altering the exported SPEC section 12 MARKERS table).
+ * @type {readonly Rule[]}
+ */
+const V3_RULES = Object.freeze([
+  { marker: 'secret_env', fact: 'rt-cmd-opt-secret-env', signal: 'secretManager', part: 'auth' },
+  { marker: 'secrets create', fact: 'alt-sec-secret-manager', signal: 'secretManager', part: 'auth' },
+  { marker: 'secretmanager.googleapis.com', fact: 'alt-sec-secret-manager', signal: 'secretManager', part: 'auth' },
+  { marker: 'encryption_spec', fact: 'rt-cmd-opt-cmek', signal: 'cmek', part: 'identity' },
+  { marker: 'kms_key_name', fact: 'rt-cmd-opt-cmek', signal: 'cmek', part: 'identity' },
+  { marker: 'cloudkms.googleapis.com', fact: 'kms-overview', signal: 'cmek', part: 'identity' },
+  { marker: 'VertexAiSessionService', fact: 'ses-cmd-session-service', signal: 'memorySession', part: 'telemetry' },
+  { marker: 'VertexAiMemoryBankService', fact: 'mem-cmd-memory-service', signal: 'memorySession', part: 'telemetry' },
+  { marker: 'client.memory_banks.create', fact: 'mem-cmd-create', signal: 'memorySession', part: 'telemetry' },
+  { marker: 'code_execution_environment', fact: 'sb-cmd-code-create', signal: 'sandbox', part: 'governance' },
+  { marker: 'shell_environment', fact: 'sb-cmd-shell-create', signal: 'sandbox', part: 'governance' },
+  { marker: 'sandbox_environment_template', fact: 'sb-cmd-create-from-template', signal: 'sandbox', part: 'governance' },
+  { marker: 'telemetry.googleapis.com', fact: 'alt-obs-otlp-url', signal: 'otlp', part: 'telemetry' },
+  { marker: 'OTEL_EXPORTER_OTLP_ENDPOINT', fact: 'alt-obs-otlp-endpoint', signal: 'otlp', part: 'telemetry' },
+  { marker: 'OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT', fact: 'obs-env-content', signal: 'otlp', part: 'telemetry' },
+  { marker: 'provisioned-throughput', fact: 'mod-pt-overview', signal: 'provisioned', part: 'registry' },
+]);
+
+const ALL_RULES = Object.freeze([...RULES, ...V3_RULES]);
 
 /** @type {readonly ImportSample[]} */
 export const IMPORT_SAMPLES = Object.freeze([
@@ -262,6 +290,46 @@ const FINDINGS = Object.freeze([
     part: 'access',
     sources: ['uap-egressor-legacy'],
   },
+  {
+    id: 'p-v3-cmek-fixed',
+    level: 'info',
+    title: 'Encryption fixed at create',
+    text: 'Cloud KMS and encryption settings are fixed at creation for Agent Runtime and Memory Bank.',
+    part: 'identity',
+    sources: ['rt-cmek-at-create', 'mem-region-encryption-fixed'],
+  },
+  {
+    id: 'p-v3-ekm-boundary',
+    level: 'warn',
+    title: 'Cloud EKM partner scope',
+    text: 'Cloud EKM supports Fortanix, Futurex, and Thales only, and only on listed Google Cloud services.',
+    part: 'identity',
+    sources: ['kms-ekm-partners', 'kms-ekm-services'],
+  },
+  {
+    id: 'p-v3-memory-egress',
+    level: 'warn',
+    title: 'Gateway intercepts Sessions calls',
+    text: 'Outbound calls to Sessions traverse an enforcing egress gateway and need allowlisting.',
+    part: 'telemetry',
+    sources: ['ses-gateway-egress', 'ses-ttl-default'],
+  },
+  {
+    id: 'p-v3-sandbox-egress',
+    level: 'warn',
+    title: 'Sandbox needs PSC egress',
+    text: 'Sandboxes do not inherit agent identity and need PSC-I plus Cloud NAT and firewall rules for internet egress.',
+    part: 'governance',
+    sources: ['sb-no-inherited-identity', 'sb-egress-via-psc', 'sb-internet-needs-nat'],
+  },
+  {
+    id: 'p-v3-otlp-capture',
+    level: 'info',
+    title: 'Eval needs content telemetry',
+    text: 'Agent evaluation needs Cloud Trace and OpenTelemetry prompt/response capture enabled.',
+    part: 'telemetry',
+    sources: ['eval-telemetry-required', 'eval-adk-env'],
+  },
 ]);
 
 /** @param {string} line */
@@ -327,7 +395,7 @@ function readCommands(text) {
 function hitsIn(command) {
   /** @type {Hit[]} */
   const hits = [];
-  for (const rule of RULES) {
+  for (const rule of ALL_RULES) {
     if (!command.joined.includes(rule.marker)) continue;
     const at = command.flat.findIndex((line) => line.includes(rule.marker));
     hits.push({ rule, command, lineIndex: at === -1 ? 0 : at });
@@ -351,7 +419,8 @@ function isGatewayFileLine(hit) {
  * @returns {ImportResult}
  */
 export function parseConfig(text) {
-  const commands = readCommands(typeof text === 'string' ? text : '');
+  const sourceText = typeof text === 'string' ? text : '';
+  const commands = readCommands(sourceText);
   const hitsByCommand = commands.map(hitsIn);
   const hits = hitsByCommand.flat();
 
@@ -409,6 +478,14 @@ export function parseConfig(text) {
       doorLocations.length > 0 && armorLocations.some((location) => !doorLocations.includes(location)),
     'p-watch-only': has('watchOnly'),
     'p-legacy-egressor': has('egressor'),
+    'p-v3-cmek-fixed': has('cmek'),
+    'p-v3-ekm-boundary': has('cmek') && /\bekm\b/i.test(sourceText),
+    'p-v3-memory-egress': has('memorySession') && exitDoorCreated,
+    'p-v3-sandbox-egress': has('sandbox') && !sourceText.includes('network_attachment'),
+    'p-v3-otlp-capture':
+      (has('otlp') || has('telemetry')) &&
+      sourceText.includes('client.evals') &&
+      !sourceText.includes('OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT'),
   };
 
   /** @type {Check[]} */

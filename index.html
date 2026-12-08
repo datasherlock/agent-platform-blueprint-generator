@@ -6,7 +6,7 @@
     <title>Agent Control Plane Planner</title>
     <meta
       name="description"
-      content="Prescriptive Google Cloud Reference Architecture Studio for AI agents: ranked #1/#2/#3 options across 8 pillars, Blueprint RPO/RTO vs verified SLAs, What-If analysis, and downloadable SVG/PNG/Brief."
+      content="Prescriptive Google Cloud Reference Architecture Studio for AI agents: 10 architectural pillars, pan-and-zoom diagrams, Model Availability, Cloud KMS/EKM, Memory, Evaluations, and What-If analysis."
     />
     <meta name="color-scheme" content="light dark" />
     <meta name="theme-color" content="#f4f6f9" media="(prefers-color-scheme: light)" />
@@ -36,10 +36,10 @@
     <script type="module" src="js/app.js"></script>
   </head>
   <body>
-    <a class="skip-link" href="#lead-ask">Skip to the description of your agent</a>
+    <a class="skip-link" href="#form-root">Skip to the requirements workbench</a>
 
     <header class="bar" id="bar">
-      <a class="brand" href="./">
+      <a class="brand" href="./" aria-label="Agent Control Plane Planner">
         <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true">
           <rect x="2" y="11" width="7" height="10" rx="2.5" opacity="0.5" />
           <rect x="11.5" y="5" width="9" height="22" rx="3" />
@@ -52,24 +52,34 @@
       </p>
     </header>
 
-    <div id="lead-root"></div>
-
     <main class="work">
-      <h1 class="visually-hidden">Prescriptive Google Cloud Reference Architecture Studio for AI agents on Gemini Enterprise Agent Platform</h1>
+      <h1 class="visually-hidden">Prescriptive Google Cloud AI Agent Architecture Workbench across 10 pillars on Gemini Enterprise Agent Platform</h1>
       <div id="failure" class="failure" role="alert" hidden>
         <p>Something went wrong while working this out.</p>
         <button type="button" class="btn-tonal" id="failure-reset">Reset to the starting values</button>
       </div>
       <div id="scrim" class="scrim" aria-hidden="true"></div>
-      <aside id="form-root" class="panel" aria-label="All inputs" tabindex="-1"></aside>
-      <section id="stage-root" class="panel" aria-label="Reference Architecture Diagram"></section>
-      <section id="inspector-root" class="panel" aria-label="Details"></section>
+      <aside id="form-root" class="panel workbench-left" aria-label="Requirements workbench" tabindex="-1"></aside>
+      <button type="button" id="left-rail-btn" class="rail-tab rail-tab-left" aria-label="Expand requirements workbench" title="Expand requirements">
+        <svg class="icon rail-tab-icon" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M10 6L8.59 7.41 13.17 12l-4.58 4.59L10 18l6-6z" />
+        </svg>
+        <span class="rail-tab-label">Requirements</span>
+      </button>
+      <section id="stage-root" class="panel workbench-center" aria-label="Google Cloud Reference Architecture Canvas"></section>
+      <button type="button" id="right-rail-btn" class="rail-tab rail-tab-right" aria-label="Expand architect inspector" title="Expand inspector">
+        <svg class="icon rail-tab-icon" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M15.41 7.41L14 6l-6 6 6 6 1.41-1.41L10.83 12z" />
+        </svg>
+        <span class="rail-tab-label">Inspector</span>
+      </button>
+      <section id="inspector-root" class="panel workbench-right" aria-label="Architect inspector"></section>
     </main>
 
     <nav class="panes" aria-label="Sections">
+      <button type="button" data-pane-button="inputs">Requirements</button>
       <button type="button" data-pane-button="picture">Diagram</button>
-      <button type="button" data-pane-button="details">Details</button>
-      <button type="button" data-pane-button="inputs">All inputs</button>
+      <button type="button" data-pane-button="details">Inspector</button>
     </nav>
 
     <footer class="foot" aria-label="Credits and notes">
@@ -91,47 +101,51 @@
       </header>
       <div class="about-body">
         <p>
-          Describe one AI agent in the sentence at the top. This studio prescribes a reference architecture across eight
-          pillars on Gemini Enterprise Agent Platform, called "the platform" from here on, alongside ranked Google Cloud
-          alternatives. Every claim carries its source.
+          Set your workload requirements on the left. This workbench prescribes a Google Cloud reference architecture
+          across ten pillars on Gemini Enterprise Agent Platform, called "the platform" from here on, alongside ranked
+          Google Cloud and customer-operated alternatives. Every claim carries its source.
         </p>
 
         <h3>The method</h3>
-        <p>The Plan tab shows these six steps with your own values. Click any pillar in the diagram to inspect alternatives.</p>
+        <p>Click any Google Cloud component in the diagram to highlight that exact control and inspect alternatives across ten pillars.</p>
         <ol class="steps">
           <li>
-            <strong>Where it runs.</strong> The host, region, and framework decide which platform controls work natively and
-            when alternatives like Cloud Run, GKE, or Apigee lead.
+            <strong>Compute and resilience.</strong> Picks managed Agent Runtime, Cloud Run, GKE, or external compute and
+            contrasts blueprint recovery targets against verified Google Cloud Service Level Agreements (SLAs).
           </li>
           <li>
-            <strong>How critical it is.</strong> Your criticality tier and regional mode set blueprint recovery targets and
-            surface published Service Level Agreements (SLAs) and failover gaps.
+            <strong>Model availability and routing.</strong> Chooses regional Gemini, Provisioned Throughput (PT), the
+            global endpoint, Model Garden partner models, or external Large Language Model (LLM) APIs based on residency and capacity.
           </li>
           <li>
-            <strong>How it proves who it is.</strong> Matches per-agent identity, Workload Identity Federation, service
-            accounts, Auth Manager, or Secret Manager to your host and framework.
+            <strong>Identity and federation.</strong> Pairs dedicated workload identities with optional Workforce or
+            Workload Identity Federation for Okta, Microsoft Entra ID, or external identity providers (IdPs).
           </li>
           <li>
-            <strong>What it reaches.</strong> Chooses managed Agent Gateway, Secure Web Proxy, or Apigee, plus tool
-            integration and registry discovery, or defers them for Tier 3 prototypes with no tools.
+            <strong>Secrets, vaults, and encryption keys.</strong> Selects Auth Manager, regional or replicated Secret
+            Manager, or customer-operated HashiCorp Vault (HCV), layered with Cloud Key Management Service (KMS) or External Key Manager (EKM).
           </li>
           <li>
-            <strong>What it sees and can do.</strong> Prescribes Model Armor on a gateway, direct Model Armor calls, or
-            opt-in Semantic Governance based on data sensitivity and traffic coverage.
+            <strong>Gateways and guardrails.</strong> Places ingress and egress Agent Gateways, Secure Web Proxy (SWP),
+            Apigee, Cloud Armor, Model Armor screening, and optional Semantic Governance.
           </li>
           <li>
-            <strong>How it observes and evaluates.</strong> Pairs built-in tracing or OpenTelemetry Protocol (OTLP) telemetry
-            with evaluation tools suited to your framework.
+            <strong>Memory and state.</strong> Matches stateless mode, Agent Platform Sessions, Memory Bank, or external
+            multi-region Cloud Spanner / Firestore state to your recovery tier and residency policy.
+          </li>
+          <li>
+            <strong>Tools, Search &amp; RAG, and evaluations.</strong> Combines Search and RAG grounding, tool servers (MCP),
+            Agent Registry discovery, Agent Sandbox egress controls, Vertex AI evaluations, and Cloud Trace or SIEM logs.
           </li>
         </ol>
         <p>
-          Each pillar ranks up to three options (#1 Best Fit, #2 Runner-up, #3 Fallback). Each card states what the option
-          provides, when to use it, and when not to use it.
+          Each pillar ranks up to three options (#1 Best Fit, #2 Runner-up, #3 Fallback). Each Explain card states what the
+          component provides, when to use it, and when not to use it.
         </p>
 
         <h3>This tool's own rules</h3>
         <p>
-          <strong>Not in the documentation.</strong> These seventeen statements are this tool's rules or documented silences,
+          <strong>Not in the documentation.</strong> These twenty-two statements are this tool's rules or documented silences,
           not Google Cloud SLAs. Each is marked the same way wherever it applies.
         </p>
         <ul class="conventions">
@@ -206,6 +220,27 @@
           <li data-convention="c-portability">
             Open standards (MCP, A2A, OpenTelemetry Protocol, OCI containers, Workload Identity Federation) keep workloads
             portable across clouds. Agent Runtime, Auth Manager, and Semantic Governance remain Google Cloud specific.
+          </li>
+          <li data-convention="c-byo-hcv">
+            Google Cloud documentation does not list a native HashiCorp Vault integration for Agent Runtime or Auth Manager.
+            HashiCorp Vault is also not a Cloud External Key Manager (EKM) partner, so using it is a customer-engineered pattern.
+          </li>
+          <li data-convention="c-defer-stateless">
+            The documentation does not define when managed Sessions or Memory Bank should be deferred. This studio marks
+            Memory and State deferred when stateless operation is chosen.
+          </li>
+          <li data-convention="c-model-pt-guidance">
+            The documentation describes when Provisioned Throughput fits best, not a mandatory threshold. This studio
+            recommends it for Tier 1 mission-critical workloads with steady high traffic.
+          </li>
+          <li data-convention="c-eval-ci-gate">
+            Google Cloud documents offline, online, and simulated evaluations, not a mandatory release gate rule. This
+            studio recommends CI/CD offline evaluation before production promotion.
+          </li>
+          <li data-convention="c-cloudrun-mcp-sa-impersonation">
+            Google Cloud documents Identity-Aware Proxy (IAP) roles for Cloud Run Model Context Protocol (MCP) servers, not
+            native Cloud Run IAM impersonation. When a Secure Production Identity Framework for Everyone (SPIFFE) agent calls a
+            non-IAP server, use Service Account Impersonation and X-Serverless-Authorization.
           </li>
         </ul>
 

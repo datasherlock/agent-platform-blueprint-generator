@@ -1,7 +1,7 @@
 // @ts-check
 /**
- * The inputs drawer: every input, in groups, built once from fields.js and updated in place.
- * Also the two controls that sit beside a control service's explanation: its override and its "already set up" tick.
+ * The Left Requirements Workbench: five visible requirement groups plus a collapsible overrides group,
+ * built from fields.js and updated in place with coupling flashes and inline badges.
  */
 import { fieldView, segmented } from './controls.js';
 import { h, icon } from './dom.js';
@@ -23,7 +23,7 @@ import { PART_NAMES, PILLAR_NAMES, PILLAR_OVERRIDE_NAMES } from './names.js';
 /**
  * Automatic (#1) / Option #1 / #2 / #3 / Defer for one overridable architectural pillar.
  * Only offers options that exist on this pillar's ranked list.
- * @param {Exclude<PillarId, 'deploy' | 'resilience'>} pillar
+ * @param {Exclude<PillarId, 'deploy' | 'model' | 'resilience'>} pillar
  * @param {Actions} actions
  * @returns {View}
  */
@@ -113,7 +113,7 @@ export function createForm(actions) {
   const root = h('form', {
     class: 'form',
     novalidate: true,
-    'aria-label': 'All inputs',
+    'aria-label': 'Requirements',
     onsubmit: (/** @type {Event} */ event) => event.preventDefault(),
   });
 
@@ -163,24 +163,16 @@ export function createForm(actions) {
     root.append(section);
   }
 
-  // As a drawer the list needs a way out, and a way to stay.
-  const pinLabel = h('span', { text: 'Keep open' });
-  const pin = h(
+  const collapse = h(
     'button',
     {
       type: 'button',
-      class: 'btn-tonal drawer-pin',
-      'aria-pressed': 'false',
-      title: 'Dock the inputs beside the picture. The choice is remembered.',
-      onclick: () => actions.setUi({ inputs: pin.getAttribute('aria-pressed') === 'true' ? 'open' : 'docked' }),
+      class: 'icon-button drawer-close',
+      'aria-label': 'Collapse requirements panel',
+      title: 'Collapse requirements panel',
+      onclick: () => actions.toggleLeft(),
     },
-    icon('pin'),
-    pinLabel,
-  );
-  const close = h(
-    'button',
-    { type: 'button', class: 'icon-button drawer-close', 'aria-label': 'Close the inputs', title: 'Close the inputs', onclick: () => actions.closeInputs() },
-    icon('close'),
+    icon('panelLeft'),
   );
   const reset = h(
     'button',
@@ -188,24 +180,38 @@ export function createForm(actions) {
     icon('reset'),
     'Back to the starting values',
   );
-  const head = h('header', { class: 'drawer-head' }, h('h2', { id: 'drawer-title', text: 'All inputs' }), pin, close);
+  const head = h('header', { class: 'drawer-head' }, h('h2', { id: 'drawer-title', text: 'Requirements' }), collapse);
   const el = h('div', { class: 'form-wrap', role: 'region', 'aria-labelledby': 'drawer-title' }, head, root, h('footer', { class: 'drawer-foot' }, reset));
 
   el.addEventListener('keydown', (event) => {
-    if (event.key === 'Escape' && !event.defaultPrevented && pin.getAttribute('aria-pressed') !== 'true') {
+    if (event.key === 'Escape' && !event.defaultPrevented && window.innerWidth <= 1023 && window.innerWidth > 860) {
       event.preventDefault();
-      actions.closeInputs();
+      actions.toggleLeft();
     }
   });
+
+  /** @type {Inputs | null} */
+  let prevInputs = null;
 
   return {
     el,
     update(model) {
       for (const view of views) view.update(model);
-      const docked = model.ui.inputs === 'docked';
-      pin.setAttribute('aria-pressed', String(docked));
-      const label = docked ? 'Docked' : 'Keep open';
-      if (pinLabel.textContent !== label) pinLabel.textContent = label;
+      const inputsChanged = prevInputs !== null && model.now.inputs !== prevInputs;
+      prevInputs = model.now.inputs;
+      if (inputsChanged && model.lastCoupled.length > 0) {
+        for (const key of model.lastCoupled) {
+          const row = rows.get(key);
+          if (!row) continue;
+          flash(row);
+          row.classList.add('is-coupled');
+          const stamp = String(performance.now());
+          row.dataset.coupled = stamp;
+          window.setTimeout(() => {
+            if (row.dataset.coupled === stamp) row.classList.remove('is-coupled');
+          }, 1400);
+        }
+      }
       reset.hidden = model.isDefault;
     },
     flash(keys) {

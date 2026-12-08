@@ -8,8 +8,28 @@
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
-/** Tone suffix keys matching `.tone-<name>` classes on SVG nodes. */
-const TONE_KEYS = ['identity', 'door', 'registry', 'access', 'armor', 'governance', 'auth', 'telemetry', 'agent', 'dest'];
+/** Tone suffix keys matching `.tone-<name>` classes on SVG nodes (v2 part tones + v3 10-pillar tones). */
+const TONE_KEYS = [
+  'identity',
+  'door',
+  'registry',
+  'access',
+  'armor',
+  'governance',
+  'auth',
+  'telemetry',
+  'agent',
+  'dest',
+  'deploy',
+  'model',
+  'secrets',
+  'gateway',
+  'guardrails',
+  'memory',
+  'tools',
+  'eval',
+  'resilience',
+];
 
 /** CSS tokens embedded inside exported SVGs, resolved from the active theme. */
 const EXPORT_TOKENS = [
@@ -55,6 +75,24 @@ const EXPORT_TOKENS = [
   '--tone-agent-bg',
   '--tone-dest',
   '--tone-dest-bg',
+  '--tone-deploy',
+  '--tone-deploy-bg',
+  '--tone-model',
+  '--tone-model-bg',
+  '--tone-secrets',
+  '--tone-secrets-bg',
+  '--tone-gateway',
+  '--tone-gateway-bg',
+  '--tone-guardrails',
+  '--tone-guardrails-bg',
+  '--tone-memory',
+  '--tone-memory-bg',
+  '--tone-tools',
+  '--tone-tools-bg',
+  '--tone-eval',
+  '--tone-eval-bg',
+  '--tone-resilience',
+  '--tone-resilience-bg',
   '--gcp-blue',
   '--gcp-blue-ink',
   '--gcp-zone-bg',
@@ -170,6 +208,10 @@ function el(tag, attrs, text) {
  */
 export function serializeArchitectureSvg(svgEl) {
   const clone = /** @type {SVGSVGElement} */ (svgEl.cloneNode(true));
+  // Reset any interactive pan/zoom transform so exports always capture the complete uncropped viewBox.
+  clone.removeAttribute('style');
+  const panGroup = clone.querySelector('[data-pan-zoom]');
+  if (panGroup) panGroup.removeAttribute('transform');
   for (const node of Array.from(clone.querySelectorAll('foreignObject, animateMotion, animate, .svg-pulse, [data-live-only]'))) {
     node.remove();
   }
@@ -177,13 +219,13 @@ export function serializeArchitectureSvg(svgEl) {
     node.classList.remove('is-selected', 'is-lit', 'is-gap');
   }
 
-  const vb = (clone.getAttribute('viewBox') ?? '0 0 960 500').trim().split(/\s+/).map(Number);
-  const vw = vb[2] && vb[2] > 0 ? vb[2] : 960;
-  const origVh = vb[3] && vb[3] > 0 ? vb[3] : 500;
+  const vb = (clone.getAttribute('viewBox') ?? '0 0 1600 860').trim().split(/\s+/).map(Number);
+  const vw = vb[2] && vb[2] > 0 ? vb[2] : 1600;
+  const origVh = vb[3] && vb[3] > 0 ? vb[3] : 860;
   const isDesktop = vw >= 600;
   const headerH = 52;
-  // On desktop, internal footer bar sits at bottom (~46px), so trim bottom gap tightly on both 960x500 & 1080x620.
-  const diagramH = isDesktop ? origVh - 46 : origVh;
+  // On desktop, internal live footer bar sits in bottom ~50px (y = origVh - 48..origVh - 12), leaving zone containers cleanly framed.
+  const diagramH = isDesktop ? origVh - (vw >= 1400 ? 50 : 46) : origVh;
   const legendH = isDesktop ? 30 : 0;
   const totalVh = headerH + diagramH + legendH;
   const width = vw * 2;
@@ -212,7 +254,7 @@ export function serializeArchitectureSvg(svgEl) {
   const styleEl = clone.querySelector('style[data-svg-styles]');
   if (styleEl) {
     // Strip `.tone-*` local-var lines before resolving tokens so zero `var(--...)` remains.
-    let rawCss = (styleEl.textContent ?? '').replace(/\.tone-[a-z]+\s*\{[^}]*\}\s*/g, '');
+    let rawCss = (styleEl.textContent ?? '').replace(/\.tone-[a-z-]+\s*\{[^}]*\}\s*/g, '');
     let css = resolveCssVars(rawCss, tokens);
     css += `\n${buildStaticToneCss(tokens)}\n.svg-wire-flow { stroke-dasharray: none !important; animation: none !important; }\n.svg-wire-control, .svg-wire-gap { animation: none !important; }\n`;
     styleEl.textContent = css;

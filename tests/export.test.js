@@ -43,11 +43,14 @@ const EVERYTHING = {
   actions: 'write',
   enableGovernance: true,
   creds: 'own',
-  model: 'external',
+  modelMode: 'external-llm',
+  memoryMode: 'memory-bank',
+  evalMode: 'online-offline',
+  sandbox: true,
   otherAgents: 1,
   apis: 2,
   privateDest: true,
-  cmek: true,
+  encryption: 'cmek',
 };
 
 /** The "Customer-facing agent" preset, with action rules enabled. @type {Partial<Inputs>} */
@@ -69,12 +72,29 @@ const CUSTOMER = {
 /** @returns {Partial<Inputs>[]} */
 function sweep() {
   /** @type {Partial<Inputs>[]} */
-  const out = [{}, EVERYTHING, CUSTOMER, { ...EVERYTHING, callers: 'ge' }, { ...EVERYTHING, creds: 'user' }];
+  const out = [
+    {},
+    EVERYTHING,
+    CUSTOMER,
+    { ...EVERYTHING, callers: 'ge' },
+    { ...EVERYTHING, creds: 'user' },
+    { creds: 'user' },
+    { modelMode: 'gemini-pt' },
+    { modelMode: 'model-garden-3p' },
+    { memoryMode: 'external-dr', encryption: 'ekm' },
+    { host: 'runtime', criticality: 'tier1', memoryMode: 'sessions' },
+    { ragMode: 'vertex-ai-search' },
+    { ragMode: 'rag-engine', allowPreview: true },
+    { ragMode: 'google-search' },
+    { ragMode: 'byo-vector' },
+    { secretsStack: 'hashicorp-vault', idpStack: 'byo-idp', siemStack: 'byo-siem' },
+    { sandbox: true, privateDest: true, memoryMode: 'memory-bank' },
+  ];
   for (const host of /** @type {const} */ (['runtime', 'cloudrun', 'gke', 'other'])) {
     for (const framework of /** @type {const} */ (['adk', 'langgraph', 'langchain', 'crewai', 'llamaindex', 'ag2', 'custom'])) {
       out.push({ host, framework });
       out.push({ ...EVERYTHING, host, framework });
-      out.push({ host, framework, criticality: 'tier3', mcpServers: 0, googleData: false });
+      out.push({ host, framework, criticality: 'tier3', mcpServers: 0, googleData: false, memoryMode: 'stateless', evalMode: 'manual' });
       out.push({ ...EVERYTHING, host, framework, criticality: 'tier1', callers: 'ge', have: ['gatewayIn', 'gatewayOut', 'armor', 'governance'] });
     }
   }
@@ -265,7 +285,7 @@ test('watch-only first, enforce last', () => {
 test('Python steps in the script are comments; the deploy snippet holds the call', () => {
   const { script, deploy } = exportsFor();
   assert.ok(script.code.includes('# This part is Python. Copy it from the "Deploy snippet" tab and run it there.'));
-  assert.ok(!script.code.includes('client.runtimes.create('));
+  assert.ok(!script.code.split('\n').some((line) => !line.startsWith('#') && line.includes('client.runtimes.create(')));
   assert.ok(deploy.code.includes('remote_agent = client.runtimes.create('));
   assert.ok(deploy.code.includes('"identity_type": types.IdentityType.AGENT_IDENTITY,'));
   assert.ok(deploy.code.includes('"agent_to_anywhere_config"'));
@@ -273,7 +293,7 @@ test('Python steps in the script are comments; the deploy snippet holds the call
   assert.ok(deploy.code.includes('client_to_agent_config'));
   const jobsOnly = exportsFor({ callers: 'jobs' }).deploy.code;
   assert.ok(jobsOnly.includes('"agent_to_anywhere_config"') && !jobsOnly.includes('client_to_agent_config'));
-  const trying = exportsFor({ criticality: 'tier3', mcpServers: 0, ov_identity: 'defer', ov_observe: 'defer' }).deploy.code;
+  const trying = exportsFor({ criticality: 'tier3', mcpServers: 0, ov_identity: 'defer', ov_eval: 'defer' }).deploy.code;
   assert.ok(!trying.includes('identity_type') && !trying.includes('agent_gateway_config') && !trying.includes('env_vars'));
   const langchain = exportsFor({ framework: 'langchain' });
   assert.ok(langchain.deploy.code.includes('enable_tracing=True'));
@@ -305,14 +325,14 @@ test('other hosts: the deploy snippet is the documented flag, command, or link',
   }
 });
 
-test('the checklist: sentence, 8 pillars, zero "optional", steps as task boxes, Terraform names, warnings, link', () => {
+test('the checklist: sentence, 10 pillars, zero "optional", steps as task boxes, Terraform names, warnings, link', () => {
   const { checklist, evaluation } = exportsFor();
   const text = checklist.code;
   assert.ok(text.includes(sentenceText(evaluation.inputs)));
   assert.ok(text.includes('## Architectural Pillars:'));
   const pillarsSection = text.split('## Steps')[0] ?? '';
   assert.ok(!/: optional\b/i.test(pillarsSection), 'no "optional" verdict in pillar summary');
-  assert.equal((pillarsSection.match(/^- \*\*.+\*\*: (Recommended: |Defer until )/gm) ?? []).length, 8);
+  assert.equal((pillarsSection.match(/^- \*\*.+\*\*: (Recommended: |Defer until )/gm) ?? []).length, 10);
   const boxes = text.match(/^\d+\. \[ \] \*\*.+\*\*/gm) ?? [];
   assert.equal(boxes.length, evaluation.steps.length);
   assert.ok(text.includes('1. [ ] **Switch on the services** (once for the project)'));
@@ -331,18 +351,21 @@ test('the checklist: sentence, 8 pillars, zero "optional", steps as task boxes, 
   assert.match(kept.checklist.code, /\d+\. \[x\] \*\*Create the egress gateway, watch-only\*\* \(once for the project, already set up\)/);
 });
 
-test('the Architecture Brief: executive summary, clickable citations, compensating HA/DR, Enterprise Operating Model, References', () => {
+test('the Architecture Brief: executive summary, 10 pillars, clickable citations, compensating HA/DR, Enterprise Operating Model, References', () => {
   const patches = [
     {},
-    { host: 'runtime', criticality: 'tier1' },
-    { host: 'cloudrun', criticality: 'tier1', framework: 'langgraph' },
-    { host: 'other', creds: 'own', actions: 'write', callers: 'jobs' },
+    { host: 'runtime', criticality: 'tier1', ragMode: 'rag-engine', allowPreview: true },
+    { host: 'cloudrun', criticality: 'tier1', framework: 'langgraph', encryption: 'ekm', memoryMode: 'external-dr', ragMode: 'byo-vector' },
+    { host: 'other', creds: 'own', actions: 'write', callers: 'jobs', secretsStack: 'hashicorp-vault', idpStack: 'byo-idp', siemStack: 'byo-siem', ragMode: 'vertex-ai-search' },
   ];
   for (const patch of patches) {
     const { brief, evaluation } = exportsFor(patch);
     const text = brief.code;
     assert.ok(text.includes('# Agent Control Plane Planner: Architecture Brief'));
     assert.ok(text.includes('## Executive Summary'));
+    assert.ok(text.includes('Model, Memory & Eval'));
+    assert.ok(text.includes('Search & RAG Grounding'));
+    assert.ok(text.includes('Encryption & BYO Stack'));
     assert.ok(text.includes('## Blueprint RPO/RTO vs Verified Google Cloud SLAs'));
     assert.ok(text.includes(evaluation.resilience.haLabel));
     assert.ok(text.includes(evaluation.resilience.rpoTarget));
@@ -350,7 +373,7 @@ test('the Architecture Brief: executive summary, clickable citations, compensati
     assert.ok(text.includes(evaluation.resilience.blueprintNote));
     assert.ok(text.includes(evaluation.resilience.verifiedSla));
     assert.equal(text.includes('## Compensating HA/DR Pattern'), evaluation.resilience.haMode === 'customer-engineered');
-    assert.ok(text.includes('## Architectural Pillars (8 Pillars and Ranked Alternatives)'));
+    assert.ok(text.includes('## Architectural Pillars (10 Pillars and Ranked Alternatives)'));
     assert.ok(text.includes('### Why / When / When Not by Pillar'));
     for (const pillar of PILLAR_IDS) {
       const rec = evaluation.pillars[pillar];
@@ -363,26 +386,37 @@ test('the Architecture Brief: executive summary, clickable citations, compensati
     assert.ok(text.includes('## Enterprise Readiness & Operating Model'));
     for (const heading of [
       '### 1. Landing Zone & Multi-Project Isolation',
-      '### 2. State, Data Governance, Sandboxes & Compliance',
+      '### 2. State, Data Governance, Encryption, Sandboxes & Compliance',
       '### 3. FinOps & Token Governance',
       '### 4. SDLC, CI/CD & IaC Coverage',
       '### 5. Operational Resilience, HITL & Incident Response',
-      '### 6. Portability & Multi-Cloud Governance',
+      '### 6. Portability, BYO IdP & Multi-Cloud SIEM Governance',
     ]) {
       assert.ok(text.includes(heading), heading);
     }
+    assert.ok(text.includes('Identity & 3P Authentication Paths (Federated Secretless vs Brokered)'));
+    assert.ok(text.includes('Federated (SPIFFE / OIDC, secretless)'));
+    assert.ok(text.includes('Brokered (Non-SPIFFE / Static Key / OAuth 2LO-3LO via Auth Manager)'));
+    assert.ok(text.includes('Cloud Run MCP Server Auth (IAP vs Native IAM)'));
     assert.ok(text.includes('Grounding & Data Access Pattern'));
+    assert.ok(text.includes('Agents CLI & Agent Garden'));
+    assert.ok(text.includes('agents-cli deploy --agent-identity'));
     assert.ok(text.includes('## Active Checks'));
     assert.ok(text.includes('## Setup Steps'));
     assert.ok(text.includes('## References'));
     assert.match(text, /\[[^\]]+\]\(https:\/\/[^)]+\)/, 'brief renders clickable markdown doc citations');
     assert.ok(
-      !/`(?:rt|gw|arm|uap|id|gov|reg|am|obs|eval|ha|alt|ses|mem|sb|tok|sch|gwh|mcp|dry|c)-[a-z0-9-]+`/.test(text),
+      !/`(?:rt|gw|arm|uap|id|gov|reg|am|obs|eval|ha|alt|ses|mem|sb|tok|sch|gwh|mcp|dry|mod|kms|byo|rag|c)-[a-z0-9-]+`/.test(text),
       'brief does not expose raw internal fact or convention IDs',
     );
     assert.ok(text.includes(`Plan: <${URL}>`));
     assert.ok(!/—/.test(text), 'no em-dash in brief');
   }
+
+  // #217 #4: Brief Selected State & Persistence follows pillars.memory.selectedOption when multi-region Runtime promotes External DR.
+  const promotedBrief = exportsFor({ host: 'runtime', criticality: 'tier1', memoryMode: 'sessions' }).brief.code;
+  assert.ok(promotedBrief.includes('Selected State & Persistence (External Multi-Region State (Cloud Spanner / Firestore))'));
+  assert.ok(promotedBrief.includes('Customer-engineered multi-region state uses Cloud Spanner'));
 });
 
 test('placeholdersIn finds each <PLACEHOLDER> once, in order', () => {

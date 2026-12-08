@@ -1,7 +1,10 @@
 // @ts-check
-/** The top bar: Starter Presets menu, What-If menu, history, config audit, sharing, theme, and About. */
+/**
+ * The top bar: 5 Customer Archetype Quick-Starts, What-If menu, Pin Baseline, Commands,
+ * Download menu (SVG / PNG 2x / Brief .md), Check Config, Present Mode, history, share, theme, About.
+ */
 import { popover } from './controls.js';
-import { h, icon, setIcon } from './dom.js';
+import { h, icon, setIcon, setText } from './dom.js';
 import { EXAMPLES, WHAT_IF_PRESETS, matchingExample } from './examples.js';
 
 /**
@@ -22,12 +25,13 @@ export function createToolbar(actions, extras = {}) {
   const undoKey = mac ? '⌘Z' : 'Ctrl+Z';
   const redoKey = mac ? '⇧⌘Z' : 'Ctrl+Shift+Z';
 
-  // ----- Starter Presets menu -----
   /** @param {Example} example */
   const apply = (example) => {
     if (extras.applyExample) extras.applyExample(example);
-    else actions.change(example.patch, { label: `Preset: ${example.name}`, flash: true });
+    else actions.change(example.patch, { label: `Archetype: ${example.name}`, flash: true });
   };
+
+  // ----- 5 Customer Archetype Quick-Starts (single dynamic dropdown at all widths; 0 overlaps) -----
   const presetItems = EXAMPLES.map((example) =>
     h(
       'button',
@@ -44,24 +48,26 @@ export function createToolbar(actions, extras = {}) {
       h('span', { class: 'menu-item-text' }, h('span', { text: example.name }), h('span', { class: 'menu-item-note', text: example.about })),
     ),
   );
-  const presetsContent = h('div', { class: 'examples-menu', role: 'group', 'aria-label': 'Starter presets' }, ...presetItems);
+  const presetsContent = h('div', { class: 'examples-menu', role: 'group', 'aria-label': 'Customer archetypes' }, ...presetItems);
   /** @type {{ close: () => void } | null} */
   let presetsMenu = null;
+  const presetsLabel = h('span', { class: 'bar-archetype-label', text: 'Archetypes' });
   const presetsBtn = h(
     'button',
     {
       type: 'button',
-      class: 'btn-text bar-menu-btn',
+      class: 'btn-text bar-menu-btn archetype-menu-btn',
       'aria-haspopup': 'dialog',
       'aria-expanded': 'false',
-      title: 'Start from an example agent',
+      dataset: { active: 'false' },
+      title: 'Start from a customer archetype quick-start',
       onclick: () => {
         if (presetsBtn.getAttribute('aria-expanded') === 'true') presetsMenu?.close();
         else presetsMenu = popover(presetsBtn, presetsContent);
       },
     },
     icon('examples'),
-    h('span', { text: 'Presets' }),
+    presetsLabel,
     icon('chevron'),
   );
 
@@ -88,7 +94,8 @@ export function createToolbar(actions, extras = {}) {
     'button',
     {
       type: 'button',
-      class: 'btn-text bar-menu-btn',
+      class: 'btn-text bar-menu-btn bar-whatif-btn',
+      'aria-label': 'What-If scenarios',
       'aria-haspopup': 'dialog',
       'aria-expanded': 'false',
       title: 'Run a 1-click What-If comparison against your current plan',
@@ -98,11 +105,137 @@ export function createToolbar(actions, extras = {}) {
       },
     },
     icon('whatif'),
-    h('span', { text: 'What-If' }),
+    h('span', { class: 'bar-whatif-label', text: 'What-If' }),
     icon('chevron'),
   );
 
   const scenarios = h('div', { class: 'bar-examples' }, presetsBtn, whatIfBtn);
+
+  // ----- primary workbench actions: Commands (1 primary CTA) + secondary Pin/Download/Check/Present -----
+  /** @type {Model | null} */
+  let currentModel = null;
+  const pinLabel = h('span', { class: 'bar-action-label-hide-compact', text: 'Pin Baseline' });
+  const pinBtn = h(
+    'button',
+    {
+      type: 'button',
+      class: 'btn-secondary bar-action-btn bar-pin-btn',
+      'aria-pressed': 'false',
+      title: 'Pin current architecture as Baseline for What-If comparison',
+      onclick: () => {
+        if (currentModel?.baseline) actions.unpinBaseline();
+        else actions.pinBaseline();
+      },
+    },
+    icon('pin'),
+    pinLabel,
+  );
+
+  const commandsBtn = h(
+    'button',
+    {
+      type: 'button',
+      class: 'btn bar-action-btn bar-commands-btn',
+      'aria-label': 'Commands',
+      title: 'Setup script, deploy snippet, checklist, and Architecture Brief',
+      onclick: actions.openCommands,
+    },
+    icon('code'),
+    h('span', { text: 'Commands' }),
+  );
+
+  /** @type {{ close: () => void } | null} */
+  let dlMenu = null;
+  const dlContent = h(
+    'div',
+    { class: 'download-menu' },
+    h(
+      'button',
+      {
+        type: 'button',
+        class: 'menu-item',
+        onclick: () => {
+          dlMenu?.close();
+          actions.downloadSvg();
+        },
+      },
+      icon('image'),
+      h('span', { class: 'menu-item-text' }, h('span', { text: 'Download SVG' }), h('span', { class: 'menu-item-note', text: 'Full uncropped vector diagram' })),
+    ),
+    h(
+      'button',
+      {
+        type: 'button',
+        class: 'menu-item',
+        onclick: () => {
+          dlMenu?.close();
+          actions.downloadPng();
+        },
+      },
+      icon('image'),
+      h('span', { class: 'menu-item-text' }, h('span', { text: 'Download PNG (2x)' }), h('span', { class: 'menu-item-note', text: 'High-resolution full-diagram raster' })),
+    ),
+    h(
+      'button',
+      {
+        type: 'button',
+        class: 'menu-item',
+        onclick: () => {
+          dlMenu?.close();
+          actions.downloadBrief();
+        },
+      },
+      icon('doc'),
+      h('span', { class: 'menu-item-text' }, h('span', { text: 'Architecture Brief (.md)' }), h('span', { class: 'menu-item-note', text: 'Full 10-pillar decision record and SLAs' })),
+    ),
+  );
+  const downloadBtn = h(
+    'button',
+    {
+      type: 'button',
+      class: 'btn-secondary bar-action-btn bar-download-btn',
+      'aria-label': 'Download SVG, PNG, or Brief',
+      'aria-haspopup': 'dialog',
+      'aria-expanded': 'false',
+      title: 'Download full SVG, 2x PNG, or Architecture Brief (.md)',
+      onclick: () => {
+        if (downloadBtn.getAttribute('aria-expanded') === 'true') dlMenu?.close();
+        else dlMenu = popover(downloadBtn, dlContent);
+      },
+    },
+    icon('download'),
+    h('span', { class: 'bar-action-label-hide-compact', text: 'Download' }),
+    icon('chevron'),
+  );
+
+  const check = h(
+    'button',
+    {
+      type: 'button',
+      class: 'btn-secondary bar-action-btn bar-check-btn',
+      id: 'import-open',
+      'aria-label': 'Check Config',
+      title: 'Check Config: paste a setup script or deploy snippet',
+      onclick: actions.openImport,
+    },
+    icon('paste'),
+    h('span', { class: 'bar-action-label-hide-compact', text: 'Check Config' }),
+  );
+
+  const presentIcon = icon('present');
+  const presentLabel = h('span', { class: 'bar-action-label-hide-compact', text: 'Present' });
+  const presentBtn = h(
+    'button',
+    {
+      type: 'button',
+      class: 'btn-secondary bar-action-btn bar-present-btn',
+      'aria-pressed': 'false',
+      title: 'Toggle Present Mode: collapse side rails to fill screen with the canvas (Esc exits)',
+      onclick: () => actions.togglePresent(),
+    },
+    presentIcon,
+    presentLabel,
+  );
 
   // ----- history -----
   const undo = h('button', { type: 'button', class: 'icon-button', onclick: actions.undo }, icon('undo'));
@@ -119,19 +252,7 @@ export function createToolbar(actions, extras = {}) {
     icon('reset'),
   );
 
-  // ----- check a config, share -----
-  const check = h(
-    'button',
-    {
-      type: 'button',
-      class: 'icon-button',
-      id: 'import-open',
-      'aria-label': 'Check a config',
-      title: 'Check a config: paste a setup script or deploy snippet',
-      onclick: actions.openImport,
-    },
-    icon('paste'),
-  );
+  // ----- share -----
   const shareIcon = icon('link');
   let copiedTimer = 0;
   const share = h(
@@ -216,9 +337,10 @@ export function createToolbar(actions, extras = {}) {
 
   const tools = h(
     'div',
-    { class: 'bar-tools', role: 'toolbar', 'aria-label': 'History, checking a config and sharing' },
+    { class: 'bar-tools', role: 'toolbar', 'aria-label': 'Workbench actions, history, sharing, and theme' },
+    h('div', { class: 'bar-group' }, pinBtn, commandsBtn, downloadBtn, check, presentBtn),
     h('div', { class: 'bar-group' }, undo, redo, reset),
-    h('div', { class: 'bar-group' }, check, share, shareMore),
+    h('div', { class: 'bar-group' }, share, shareMore),
     h('div', { class: 'bar-group' }, theme, about),
   );
   const el = h('div', { class: 'bar-parts', style: 'display: contents' }, scenarios, tools);
@@ -226,6 +348,7 @@ export function createToolbar(actions, extras = {}) {
   return {
     el,
     update(model) {
+      currentModel = model;
       const { history } = model;
       undo.disabled = !history.canUndo;
       redo.disabled = !history.canRedo;
@@ -236,10 +359,24 @@ export function createToolbar(actions, extras = {}) {
       undo.setAttribute('aria-label', undoLabel);
       redo.title = `${redoLabel} (${redoKey})`;
       redo.setAttribute('aria-label', redoLabel);
+
       const match = matchingExample(model.now.inputs);
+      const matchedExample = match ? EXAMPLES.find((ex) => ex.id === match) : undefined;
       for (const button of presetItems) {
         button.setAttribute('aria-pressed', String(button.dataset.example === match));
       }
+      presetsBtn.dataset.active = matchedExample ? 'true' : 'false';
+      setText(presetsLabel, matchedExample ? matchedExample.name : 'Archetypes');
+
+      const pinned = Boolean(model.baseline);
+      pinBtn.setAttribute('aria-pressed', String(pinned));
+      setText(pinLabel, pinned ? 'Pinned' : 'Pin Baseline');
+      pinBtn.title = pinned ? 'Unpin Baseline' : 'Pin current architecture as Baseline for What-If comparison';
+
+      const presenting = model.ui.present;
+      presentBtn.setAttribute('aria-pressed', String(presenting));
+      setIcon(presentIcon, presenting ? 'exitPresent' : 'present');
+      setText(presentLabel, presenting ? 'Exit Present' : 'Present');
     },
     syncTheme(dark) {
       setIcon(themeIcon, dark ? 'light' : 'dark');

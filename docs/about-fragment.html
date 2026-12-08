@@ -1,53 +1,57 @@
 <!--
-  About dialog text (SPEC-v2 + #133). Owner: words (piece 3). For shell (piece 4): paste this inside
+  About dialog text (SPEC-v3). Owner: words (piece 3). For shell (piece 4): paste this inside
   <dialog id="about"> under its header with <div class="about-body">.
   Everything here is static text except #about-terms, which a script fills with glossary chips
   (one .term-link button per entry of TERMS in js/glossary.js; a click calls actions.openTerm(id)).
-  The seventeen rules under "Not in the documentation" match CONVENTIONS in js/conventions.js word for word.
+  The twenty-two rules under "Not in the documentation" match CONVENTIONS in js/conventions.js word for word.
 -->
 <div class="about-body">
   <p>
-    Describe one AI agent in the sentence at the top. This studio prescribes a reference architecture across eight
-    pillars on Gemini Enterprise Agent Platform, called "the platform" from here on, alongside ranked Google Cloud
-    alternatives. Every claim carries its source.
+    Configure one AI agent in the Left Requirements Workbench. This studio prescribes a reference architecture across
+    ten pillars on Gemini Enterprise Agent Platform, called "the platform" from here on, alongside ranked Google Cloud
+    and customer BYO alternatives. Every product claim carries its source.
   </p>
 
   <h3>The method</h3>
-  <p>The Plan tab shows these six steps with your own values. Click any pillar in the diagram to inspect alternatives.</p>
+  <p>The Blueprint and Explain tabs walk through these seven steps for your inputs. Click any box in the canvas to inspect its pillar and options.</p>
   <ol class="steps">
     <li>
-      <strong>Where it runs.</strong> The host, region, and framework decide which platform controls work natively and
-      when alternatives like Cloud Run, GKE, or Apigee lead.
+      <strong>Compute and resilience.</strong> Your host, region, criticality tier, and regional topology set blueprint
+      recovery targets, Service Level Agreements (SLAs), and failover gaps.
     </li>
     <li>
-      <strong>How critical it is.</strong> Your criticality tier and regional mode set blueprint recovery targets and
-      surface published Service Level Agreements (SLAs) and failover gaps.
+      <strong>Model availability.</strong> Balances Gemini regional pay-as-you-go, Provisioned Throughput, Global
+      Endpoint availability, Model Garden partner models, and external LLM APIs against residency and VPC requirements.
     </li>
     <li>
-      <strong>How it proves who it is.</strong> Matches per-agent identity, Workload Identity Federation, service
-      accounts, Auth Manager, or Secret Manager to your host and framework.
+      <strong>Identity and IdP federation.</strong> Matches Agent Identity, service accounts, or Workload Identity
+      Federation to your runtime, adding Workforce Identity Federation for Okta or Microsoft Entra ID when chosen.
     </li>
     <li>
-      <strong>What it reaches.</strong> Chooses managed Agent Gateway, Secure Web Proxy, or Apigee, plus tool
-      integration and registry discovery, or defers them for Tier 3 prototypes with no tools.
+      <strong>Secrets and KMS.</strong> Selects Auth Manager, regional or global Secret Manager, or customer-engineered
+      HashiCorp Vault, layered with Cloud KMS Customer-Managed Encryption Keys or Cloud External Key Manager.
     </li>
     <li>
-      <strong>What it sees and can do.</strong> Prescribes Model Armor on a gateway, direct Model Armor calls, or
-      opt-in Semantic Governance based on data sensitivity and traffic coverage.
+      <strong>Gateway and guardrails.</strong> Picks managed Agent Gateway, Secure Web Proxy, or Apigee, plus Model
+      Armor screening and optional Semantic Governance based on sensitivity and write risk.
     </li>
     <li>
-      <strong>How it observes and evaluates.</strong> Pairs built-in tracing or OpenTelemetry Protocol (OTLP) telemetry
-      with evaluation tools suited to your framework.
+      <strong>Memory and state.</strong> Chooses Agent Platform Sessions, Memory Bank, or external multi-region Cloud
+      Spanner and Firestore state stores, or defers state when stateless operation is chosen.
+    </li>
+    <li>
+      <strong>Tools, Search &amp; RAG, and evaluations.</strong> Combines Search and RAG grounding, tool servers (MCP),
+      Agent Registry discovery, Agent Sandbox egress controls, Vertex AI evaluations, and Cloud Trace or SIEM logs.
     </li>
   </ol>
   <p>
-    Each pillar ranks up to three options (#1 Best Fit, #2 Runner-up, #3 Fallback). Each card states what the option
-    provides, when to use it, and when not to use it.
+    Each pillar ranks up to three options (#1 Best Fit, #2 Runner-up, #3 Fallback). Each Explain card states what the
+    component provides, when to use it, and when not to use it.
   </p>
 
   <h3>This tool's own rules</h3>
   <p>
-    <strong>Not in the documentation.</strong> These seventeen statements are this tool's rules or documented silences,
+    <strong>Not in the documentation.</strong> These twenty-two statements are this tool's rules or documented silences,
     not Google Cloud SLAs. Each is marked the same way wherever it applies.
   </p>
   <ul class="conventions">
@@ -123,6 +127,28 @@
       Open standards (MCP, A2A, OpenTelemetry Protocol, OCI containers, Workload Identity Federation) keep workloads
       portable across clouds. Agent Runtime, Auth Manager, and Semantic Governance remain Google Cloud specific.
     </li>
+    <li data-convention="c-byo-hcv">
+      Google Cloud documentation does not list a native HashiCorp Vault integration for Agent Runtime or Auth Manager.
+      HashiCorp Vault is also not a Cloud External Key Manager (EKM) partner, so using it is a customer-engineered
+      pattern.
+    </li>
+    <li data-convention="c-defer-stateless">
+      The documentation does not define when managed Sessions or Memory Bank should be deferred. This studio marks Memory
+      and State deferred when stateless operation is chosen.
+    </li>
+    <li data-convention="c-model-pt-guidance">
+      The documentation describes when Provisioned Throughput fits best, not a mandatory threshold. This studio recommends
+      it for Tier 1 mission-critical workloads with steady high traffic.
+    </li>
+    <li data-convention="c-eval-ci-gate">
+      Google Cloud documents offline, online, and simulated evaluations, not a mandatory release gate rule. This studio
+      recommends CI/CD offline evaluation before production promotion.
+    </li>
+    <li data-convention="c-cloudrun-mcp-sa-impersonation">
+      Google Cloud documents Identity-Aware Proxy (IAP) roles for Cloud Run Model Context Protocol (MCP) servers, not
+      native Cloud Run IAM impersonation. When a Secure Production Identity Framework for Everyone (SPIFFE) agent calls a
+      non-IAP server, use Service Account Impersonation and X-Serverless-Authorization.
+    </li>
   </ul>
 
   <h3>Left out on purpose</h3>
@@ -132,17 +158,13 @@
       <strong>Token budgets.</strong> Google lists token management policies as coming soon, so Apigee token quotas are
       ranked as an available alternative.
     </li>
-    <li>
-      <strong>Sessions and Memory Bank.</strong> Surfaced in governance checks and the brief where 365-day TTL, IAM, or
-      CMEK rules affect Agent Runtime.
-    </li>
     <li><strong>Several agents in one plan.</strong> Each plan models one primary agent and its downstream calls.</li>
   </ul>
 
   <h3>What it cannot know</h3>
   <ul class="cannot-know">
     <li>Whether your destinations stream their answers. Model Armor and action rules do not read every stream.</li>
-    <li>How your organisation's policies are set.</li>
+    <li>How your organization's policies or Marketplace model entitlements are configured.</li>
     <li>Whether your project is on the allowlist for a Preview or Limited Preview feature.</li>
   </ul>
   <p>Treat the blueprint as a sound architecture draft. Start gateways in watch-only mode and read the logs.</p>
@@ -159,7 +181,7 @@
     </div>
     <div>
       <dt><kbd>Esc</kbd></dt>
-      <dd>Close a dialog or a popover, or clear the selection in the diagram.</dd>
+      <dd>Exit Present mode, close a dialog or popover, or clear the diagram selection.</dd>
     </div>
     <div>
       <dt><kbd>&larr;</kbd> and <kbd>&rarr;</kbd></dt>

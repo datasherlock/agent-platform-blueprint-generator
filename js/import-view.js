@@ -30,7 +30,7 @@ export function createImportDialog(dialogEl, actions) {
     spellcheck: 'false',
     autocomplete: 'off',
     autocapitalize: 'off',
-    placeholder: 'gcloud ... agent-gateways import ...\nclient.agent_engines.create(...)',
+    placeholder: 'gcloud ... agent-gateways import ...\ngcloud kms keys create ...\nclient.agent_engines.create(...)',
   });
 
   const sampleButtons = IMPORT_SAMPLES.map((sample) =>

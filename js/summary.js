@@ -1,12 +1,13 @@
 // @ts-check
 /**
- * Words made from a v2 evaluation: the 7-blank sentence, posture headline, status line,
- * six worked derivation steps across 8 pillars, tab title and "Copy summary" text. Pure.
+ * Words made from a v3 evaluation: 10-pillar posture headline, Posture Strip segments,
+ * seven worked derivation steps across all 10 pillars, tab title, and Copy summary text. Pure.
  */
 import {
   ACTION_NAMES,
   APP_NAME,
   CRITICALITY_SHORT,
+  ENCRYPTION_NAMES,
   FRAMEWORK_SHORT,
   LEVEL_WORDS,
   PILLAR_IDS,
@@ -27,13 +28,15 @@ import { PART_IDS } from './fields.js';
  * @typedef {import('./types.js').PillarId} PillarId
  * @typedef {import('./types.js').SourceId} SourceId
  * @typedef {import('./types.js').Evaluation} Evaluation
- * @typedef {import('./types.js').SentencePart} SentencePart
+ * @typedef {{ text: string, blank?: string }} SentencePart
  * @typedef {import('./types.js').StatusSegment} StatusSegment
  * @typedef {import('./types.js').DerivationStep} DerivationStep
  * @typedef {import('./types.js').Level} Level
+ * @typedef {import('./types.js').ModelMode} ModelMode
+ * @typedef {import('./types.js').MemoryMode} MemoryMode
+ * @typedef {import('./types.js').RagMode} RagMode
  */
 
-/** Short blank labels so the 7-blank sentence stays scannable and avoids mid-pill line splits. */
 const BLANK_CRITICALITY = /** @type {const} */ ({
   tier3: 'Tier 3 (prototype)',
   tier2: 'Tier 2 (business)',
@@ -52,14 +55,50 @@ const BLANK_CALLERS = /** @type {const} */ ({
   jobs: 'scheduled jobs',
 });
 
-/** The six worked steps, by name, in order. The About dialog lists the same six. */
+/** Compact model names for headline & summary strings. @type {Readonly<Record<ModelMode, string>>} */
+const MODEL_SHORT = {
+  'gemini-payg': 'Gemini Regional',
+  'gemini-pt': 'Gemini PT',
+  'gemini-global': 'Gemini Global',
+  'model-garden-3p': 'Model Garden MaaS',
+  'external-llm': 'External LLM',
+};
+
+/** Compact state names for headline & summary strings. @type {Readonly<Record<MemoryMode, string>>} */
+const MEMORY_SHORT = {
+  stateless: 'Stateless',
+  sessions: 'Sessions',
+  'memory-bank': 'Memory Bank',
+  'external-dr': 'Multi-region Spanner/Firestore',
+};
+
+/** Compact Search & RAG names for headline & summary strings. @type {Readonly<Record<RagMode, string>>} */
+const RAG_SHORT = {
+  none: 'No RAG',
+  'vertex-ai-search': 'Agent Search',
+  'rag-engine': 'RAG Engine',
+  'google-search': 'Google Search',
+  'byo-vector': 'BYO Vector',
+};
+
+/** Plain destinations phrasing for Search & RAG modes. @type {Readonly<Record<RagMode, string>>} */
+const RAG_DEST_TEXT = {
+  none: '',
+  'vertex-ai-search': 'Agent Search grounding',
+  'rag-engine': 'RAG Engine corpora',
+  'google-search': 'Google Search grounding',
+  'byo-vector': 'a BYO vector database',
+};
+
+/** The seven worked derivation steps covering all 10 pillars (SPEC-v3 section 7.1). */
 export const DERIVATION_NAMES = /** @type {const} */ ([
-  'Where it runs',
-  'How critical it is',
-  'How it proves who it is',
-  'What it reaches',
-  'What it sees and can do',
-  'How it observes and evaluates',
+  'Compute & Resilience',
+  'Model Availability',
+  'Identity & IdP',
+  'Secrets & KMS',
+  'Gateway & Guardrails',
+  'Memory & State',
+  'Tools, Search & RAG, Evals',
 ]);
 
 /**
@@ -97,7 +136,7 @@ function unique(items) {
 }
 
 /**
- * Whether multi-region topology is active for these inputs (SPEC-v2 §5.1).
+ * Whether multi-region topology is active for these inputs.
  * @param {Inputs} inputs
  */
 function isMultiRegion(inputs) {
@@ -105,7 +144,7 @@ function isMultiRegion(inputs) {
 }
 
 /**
- * Concise host label for the lead blank, surfacing active multi-region topology.
+ * Concise host label including multi-region mode.
  * @param {Inputs} inputs
  */
 function blankHostText(inputs) {
@@ -115,7 +154,7 @@ function blankHostText(inputs) {
 }
 
 /**
- * Concise sensitivity + active compliance flags for the lead blank.
+ * Concise sensitivity + active compliance/encryption flags.
  * @param {Inputs} inputs
  */
 function blankSensitivityText(inputs) {
@@ -123,13 +162,15 @@ function blankSensitivityText(inputs) {
   /** @type {string[]} */
   const tags = [];
   if (inputs.vpcsc) tags.push('VPC-SC');
-  if (inputs.cmek) tags.push('CMEK');
+  if (inputs.encryption === 'cmek') tags.push('CMEK');
+  if (inputs.encryption === 'ekm') tags.push('EKM');
   if (inputs.hipaa) tags.push('HIPAA');
+  if (inputs.dataResidency) tags.push('Residency');
   return tags.length > 0 ? `${base} · ${tags.join(' · ')}` : base;
 }
 
 /**
- * What the agent reaches, as the sentence says it.
+ * What the agent reaches, in plain words.
  * @param {Inputs} inputs
  */
 export function destinationsText(inputs) {
@@ -139,13 +180,16 @@ export function destinationsText(inputs) {
   if (inputs.otherAgents > 0) items.push(plural(inputs.otherAgents, 'other agent'));
   if (inputs.apis > 0) items.push(plural(inputs.apis, 'outside API'));
   if (inputs.googleData) items.push('Google Cloud data');
-  if (inputs.model === 'external') items.push('an outside AI model');
-  const reached = items.length > 0 ? joinList(items) : 'only its AI model';
+  if (inputs.ragMode !== 'none') items.push(RAG_DEST_TEXT[inputs.ragMode]);
+  if (inputs.sandbox) items.push('an isolated sandbox');
+  if (inputs.modelMode === 'external-llm') items.push('an outside AI model');
+  else if (inputs.modelMode === 'model-garden-3p') items.push('a Model Garden partner model');
+  const reached = items.length > 0 ? joinList(items) : 'only its Gemini model';
   return inputs.creds === 'user' ? `${reached}, signing in as the user` : reached;
 }
 
 /**
- * What the agent does, as the sentence says it.
+ * What the agent does, in plain words.
  * @param {Inputs} inputs
  */
 export function actionsText(inputs) {
@@ -156,7 +200,7 @@ export function actionsText(inputs) {
 }
 
 /**
- * The 7-blank sentence in pieces: fixed words, and the blanks the user fills in (SPEC-v2 §4.1).
+ * Plain-English description pieces for summaries and accessibility labels.
  * @param {Inputs} inputs
  * @returns {SentencePart[]}
  */
@@ -181,6 +225,7 @@ export function sentenceParts(inputs) {
 }
 
 /**
+ * One-sentence plain-English summary of the current agent inputs.
  * @param {Inputs} inputs
  * @returns {string}
  */
@@ -191,24 +236,34 @@ export function sentenceText(inputs) {
 }
 
 /**
- * The headline posture numbers and blueprint recovery targets.
+ * Headline posture across all 10 pillars, host, model mode, memory state, Search & RAG, and blueprint RPO/RTO.
  * @param {Evaluation} evaluation
- * @returns {{ recommended: number, deferred: number, of: 8, stepsLeft: number, rpoTarget: string, rtoTarget: string, label: string }}
+ * @returns {{ recommended: number, deferred: number, of: 10, stepsLeft: number, rpoTarget: string, rtoTarget: string, host: string, model: string, memory: string, rag: string, label: string }}
  */
 export function headline(evaluation) {
   const order = evaluation.pillarOrder ?? PILLAR_IDS;
   const recommended = order.filter((id) => evaluation.pillars[id].verdict === 'recommended').length;
   const deferred = order.length - recommended;
-  const { rpoTarget, rtoTarget } = evaluation.resilience;
-  const stepsLeft = evaluation.steps.filter((step) => !step.done).length;
+  const { inputs, resilience, steps } = evaluation;
+  const { rpoTarget, rtoTarget } = resilience;
+  const stepsLeft = steps.filter((step) => !step.done).length;
+  const host = hostShort(inputs.host);
+  const model = MODEL_SHORT[inputs.modelMode];
+  const memory = MEMORY_SHORT[inputs.memoryMode];
+  const rag = RAG_SHORT[inputs.ragMode];
+  const ragSegment = inputs.ragMode !== 'none' ? ` · ${rag}` : '';
   return {
     recommended,
     deferred,
-    of: 8,
+    of: 10,
     stepsLeft,
     rpoTarget,
     rtoTarget,
-    label: `${recommended} recommended \u00b7 ${deferred} deferred \u00b7 Blueprint RPO ${rpoTarget} / RTO ${rtoTarget} (non-SLA)`,
+    host,
+    model,
+    memory,
+    rag,
+    label: `${recommended} of 10 pillars · ${host} · ${model} · ${memory}${ragSegment} · RPO ${rpoTarget} / RTO ${rtoTarget} (non-SLA)`,
   };
 }
 
@@ -230,7 +285,7 @@ function levelCount(n, level) {
 }
 
 /**
- * A short SLA status phrase for the lead status line.
+ * Concise SLA label for the Center Posture Strip.
  * @param {Evaluation} evaluation
  */
 function slaSegmentText(evaluation) {
@@ -244,24 +299,28 @@ function slaSegmentText(evaluation) {
 }
 
 /**
- * The line under the headline. Segments are omitted at zero and stay concise on one line.
+ * Compact segments for the 44px Center Posture Strip: RPO/RTO, Verified SLA, Checks, and Setup steps.
  * @param {Evaluation} evaluation
  * @returns {StatusSegment[]}
  */
 export function statusLine(evaluation) {
-  const { plan } = evaluation;
+  const { plan, resilience, steps } = evaluation;
   const problems = checksAt(evaluation, 'error').length;
   const warnings = checksAt(evaluation, 'warn').length;
   const notes = checksAt(evaluation, 'info').length;
+  const stepsLeft = steps.filter((step) => !step.done).length;
   const have = PART_IDS.filter((part) => plan.decisions[part].have).length;
 
   /** @type {StatusSegment[]} */
-  const segments = [];
+  const segments = [
+    { text: `RPO ${resilience.rpoTarget} / RTO ${resilience.rtoTarget} (blueprint)`, tab: 'blueprint' },
+    { text: slaSegmentText(evaluation), tab: 'blueprint' },
+  ];
   if (problems > 0) segments.push({ text: levelCount(problems, 'error'), tab: 'checks', level: 'error' });
   if (warnings > 0) segments.push({ text: levelCount(warnings, 'warn'), tab: 'checks', level: 'warn' });
   if (problems === 0 && warnings === 0) segments.push({ text: 'No problems', tab: 'checks' });
   if (notes > 0) segments.push({ text: levelCount(notes, 'info'), tab: 'checks', level: 'info' });
-  segments.push({ text: slaSegmentText(evaluation), tab: 'plan' });
+  segments.push({ text: plural(stepsLeft, 'setup step'), tab: 'setup' });
   if (plan.counts.fixed > 0) {
     segments.push({ text: `${plural(plan.counts.fixed, 'choice')} fixed at creation`, tab: 'setup' });
   }
@@ -280,152 +339,174 @@ function pillarOutcome(evaluation, id) {
 }
 
 /**
- * Step 1: host, region, framework and platform capability.
+ * Step 1: host, region, framework, criticality, and regional resilience.
  * @param {Evaluation} evaluation
  * @returns {DerivationStep}
  */
-function whereItRuns(evaluation) {
-  const { inputs, pillars, plan } = evaluation;
-  const deploy = pillars.deploy;
-  const usable = PART_IDS.filter((part) => plan.decisions[part].availability.blocked === null).length;
+function computeAndResilience(evaluation) {
+  const { inputs, pillars, resilience } = evaluation;
   const host = hostShort(inputs.host);
   return {
-    title: `On ${host} in ${inputs.region}: ${deploy.selectedOption.shortName}`,
-    detail: `${usable} of 9 platform controls can be used here. ${firstSentence(deploy.selectedOption.summary)}`,
-    pillars: ['deploy'],
+    title: `${host} in ${inputs.region}: ${CRITICALITY_SHORT[inputs.criticality]}`,
+    detail: `${resilience.topologyLabel}. Blueprint target: RPO ${resilience.rpoTarget}, RTO ${resilience.rtoTarget}, not a Google Cloud SLA.`,
+    pillars: ['deploy', 'resilience'],
     parts: [...PART_IDS],
-    inputs: ['host', 'region', 'framework', 'allowPreview'],
-    sources: unique(deploy.sources),
+    inputs: ['host', 'region', 'framework', 'criticality', 'multiRegion', 'allowPreview'],
+    sources: unique([...pillars.deploy.sources, ...pillars.resilience.sources, ...resilience.sources]),
   };
 }
 
 /**
- * Step 2: criticality tier, multi-region topology, blueprint targets and SLAs.
+ * Step 2: model availability, throughput, and residency routing.
  * @param {Evaluation} evaluation
  * @returns {DerivationStep}
  */
-function howCriticalItIs(evaluation) {
-  const { inputs, pillars, resilience } = evaluation;
-  const res = pillars.resilience;
-  const tier = CRITICALITY_SHORT[inputs.criticality];
-  return {
-    title: `${tier}: ${resilience.topologyLabel}`,
-    detail: `Blueprint target: RPO ${resilience.rpoTarget}, RTO ${resilience.rtoTarget}, not a Google Cloud SLA.`,
-    pillars: ['resilience'],
-    parts: [],
-    inputs: ['criticality', 'multiRegion', 'cmek', 'vpcsc'],
-    sources: unique([...res.sources, ...resilience.sources]),
-  };
-}
-
-/**
- * Step 3: identity and credential vault prescription.
- * @param {Evaluation} evaluation
- * @returns {DerivationStep}
- */
-function howItProvesItself(evaluation) {
+function modelAvailability(evaluation) {
   const { pillars } = evaluation;
+  const mod = pillars.model;
+  return {
+    title: `${PILLAR_NAMES.model.short}: ${pillarOutcome(evaluation, 'model')}`,
+    detail: firstSentence(mod.selectedOption.summary),
+    pillars: ['model'],
+    parts: [],
+    inputs: ['modelMode', 'region', 'dataResidency', 'privateDest'],
+    sources: unique(mod.sources),
+  };
+}
+
+/**
+ * Step 3: workload identity and optional enterprise IdP federation.
+ * @param {Evaluation} evaluation
+ * @returns {DerivationStep}
+ */
+function identityAndIdp(evaluation) {
+  const { inputs, pillars } = evaluation;
   const idRec = pillars.identity;
+  const byoNote = inputs.idpStack === 'byo-idp' ? ' Okta or Microsoft Entra ID federates callers into Google Cloud.' : '';
   return {
     title: `${PILLAR_NAMES.identity.short}: ${pillarOutcome(evaluation, 'identity')}`,
-    detail: firstSentence(idRec.selectedOption.summary),
+    detail: `${firstSentence(idRec.selectedOption.summary)}${byoNote}`,
     pillars: ['identity'],
-    parts: ['identity', 'auth'],
-    inputs: ['host', 'framework', 'creds', 'allowPreview'],
+    parts: ['identity'],
+    inputs: ['host', 'framework', 'idpStack', 'callers'],
     sources: unique(idRec.sources),
   };
 }
 
 /**
- * Step 4: gateway, tool integration and catalog prescriptions.
+ * Step 4: secrets vault and Cloud KMS / Cloud EKM encryption key layer.
  * @param {Evaluation} evaluation
  * @returns {DerivationStep}
  */
-function whatItReaches(evaluation) {
-  const { plan, pillars } = evaluation;
-  const count = plan.destinationCount;
-  const reached = count === 0 ? 'Nothing beyond its model' : plural(count, 'destination');
-  const gw = pillars.gateway;
-  const tools = pillars.tools;
-  const catalog = pillars.catalog;
-  const gwText = gw.verdict === 'defer' ? 'gateway deferred' : gw.selectedOption.shortName;
-  return {
-    title: `${reached}: ${gwText}`,
-    detail: `Tools: ${pillarOutcome(evaluation, 'tools')}. Catalog: ${pillarOutcome(evaluation, 'catalog')}.`,
-    pillars: ['gateway', 'tools', 'catalog'],
-    parts: ['gatewayOut', 'access', 'registry'],
-    inputs: ['mcpServers', 'otherAgents', 'apis', 'model', 'privateDest'],
-    sources: unique([...gw.sources, ...tools.sources, ...catalog.sources]),
-  };
-}
-
-/**
- * Step 5: guardrails and semantic governance prescription.
- * @param {Evaluation} evaluation
- * @returns {DerivationStep}
- */
-function whatItSeesAndDoes(evaluation) {
+function secretsAndKms(evaluation) {
   const { inputs, pillars } = evaluation;
-  const guard = pillars.guardrails;
-  const seen = `${capitalize(SENSITIVITY_NAMES[inputs.sensitivity])} data${inputs.untrusted ? ', outside content' : ''}`;
-  const outcome = guard.verdict === 'defer' ? 'guardrails deferred' : guard.selectedOption.shortName;
-  const detail =
-    guard.verdict === 'defer' && guard.deferTrigger
-      ? withPeriod(guard.deferTrigger)
-      : firstSentence(guard.selectedOption.summary);
+  const sec = pillars.secrets;
   return {
-    title: `${seen}: ${outcome}`,
-    detail,
-    pillars: ['guardrails'],
-    parts: ['armor', 'gatewayIn', 'governance'],
-    inputs: ['sensitivity', 'untrusted', 'actions', 'enableGovernance', 'callers'],
-    sources: unique(guard.sources),
+    title: `${PILLAR_NAMES.secrets.short}: ${pillarOutcome(evaluation, 'secrets')}`,
+    detail: `${firstSentence(sec.selectedOption.summary)} Encryption layer: ${ENCRYPTION_NAMES[inputs.encryption]}.`,
+    pillars: ['secrets'],
+    parts: ['auth'],
+    inputs: ['secretsStack', 'encryption', 'creds', 'dataResidency'],
+    sources: unique(sec.sources),
   };
 }
 
 /**
- * Step 6: observability and evaluation prescription.
+ * Step 5: gateway network boundaries and Model Armor / action guardrails.
  * @param {Evaluation} evaluation
  * @returns {DerivationStep}
  */
-function howItObserves(evaluation) {
-  const { pillars } = evaluation;
-  const obs = pillars.observe;
+function gatewayAndGuardrails(evaluation) {
+  const { inputs, pillars } = evaluation;
+  const gw = pillars.gateway;
+  const guard = pillars.guardrails;
+  const gwSummary =
+    gw.verdict === 'defer' && gw.deferTrigger ? withPeriod(gw.deferTrigger) : firstSentence(gw.selectedOption.summary);
+  const guardSummary =
+    guard.verdict === 'defer' && guard.deferTrigger ? withPeriod(guard.deferTrigger) : firstSentence(guard.selectedOption.summary);
   return {
-    title: `${PILLAR_NAMES.observe.short}: ${pillarOutcome(evaluation, 'observe')}`,
-    detail: firstSentence(obs.selectedOption.summary),
-    pillars: ['observe'],
-    parts: ['telemetry'],
-    inputs: ['framework', 'host'],
-    sources: unique(obs.sources),
+    title: `${PILLAR_NAMES.gateway.short}: ${pillarOutcome(evaluation, 'gateway')} · ${PILLAR_NAMES.guardrails.short}: ${pillarOutcome(evaluation, 'guardrails')}`,
+    detail: `${gwSummary} ${guardSummary}`,
+    pillars: ['gateway', 'guardrails'],
+    parts: ['gatewayIn', 'gatewayOut', 'access', 'armor', 'governance'],
+    inputs: ['sensitivity', 'untrusted', 'actions', 'enableGovernance', 'vpcsc', 'privateDest'],
+    sources: unique([...gw.sources, ...guard.sources]),
   };
 }
 
 /**
- * How the reference architecture was worked out: six steps covering all 8 pillars.
+ * Step 6: conversation sessions, Memory Bank, or external multi-region state.
+ * @param {Evaluation} evaluation
+ * @returns {DerivationStep}
+ */
+function memoryAndState(evaluation) {
+  const { pillars } = evaluation;
+  const mem = pillars.memory;
+  const detail =
+    mem.verdict === 'defer' && mem.deferTrigger ? withPeriod(mem.deferTrigger) : firstSentence(mem.selectedOption.summary);
+  return {
+    title: `${PILLAR_NAMES.memory.short}: ${pillarOutcome(evaluation, 'memory')}`,
+    detail,
+    pillars: ['memory'],
+    parts: [],
+    inputs: ['memoryMode', 'host', 'multiRegion', 'encryption', 'dataResidency'],
+    sources: unique(mem.sources),
+  };
+}
+
+/**
+ * Step 7: tool servers, Agent Sandbox, catalog registration, evaluations, and SIEM export.
+ * @param {Evaluation} evaluation
+ * @returns {DerivationStep}
+ */
+function toolsSandboxAndEvals(evaluation) {
+  const { pillars } = evaluation;
+  const tools = pillars.tools;
+  const ev = pillars.eval;
+  const toolsSummary =
+    tools.verdict === 'defer' && tools.deferTrigger ? withPeriod(tools.deferTrigger) : firstSentence(tools.selectedOption.summary);
+  return {
+    title: `${PILLAR_NAMES.tools.short}: ${pillarOutcome(evaluation, 'tools')} · ${PILLAR_NAMES.eval.short}: ${pillarOutcome(evaluation, 'eval')}`,
+    detail: `${toolsSummary} ${firstSentence(ev.selectedOption.summary)}`,
+    pillars: ['tools', 'eval'],
+    parts: ['registry', 'telemetry'],
+    inputs: ['ragMode', 'mcpServers', 'otherAgents', 'apis', 'googleData', 'sandbox', 'evalMode', 'siemStack', 'framework'],
+    sources: unique([...tools.sources, ...ev.sources]),
+  };
+}
+
+/**
+ * Seven worked derivation steps covering all 10 pillars (SPEC-v3 section 7.1).
  * @param {Evaluation} evaluation
  * @returns {DerivationStep[]}
  */
-export function derivation(evaluation) {
+export function derivationSteps(evaluation) {
   return [
-    whereItRuns(evaluation),
-    howCriticalItIs(evaluation),
-    howItProvesItself(evaluation),
-    whatItReaches(evaluation),
-    whatItSeesAndDoes(evaluation),
-    howItObserves(evaluation),
+    computeAndResilience(evaluation),
+    modelAvailability(evaluation),
+    identityAndIdp(evaluation),
+    secretsAndKms(evaluation),
+    gatewayAndGuardrails(evaluation),
+    memoryAndState(evaluation),
+    toolsSandboxAndEvals(evaluation),
   ];
 }
+
+/** Alias kept so callers referencing `derivation` work identically. */
+export const derivation = derivationSteps;
 
 /**
  * The browser tab's title.
  * @param {Evaluation} evaluation
  * @returns {string}
  */
-export function pageTitle(evaluation) {
+export function tabTitle(evaluation) {
   const { recommended, stepsLeft } = headline(evaluation);
-  return `${recommended} of 8 pillars recommended, ${plural(stepsLeft, 'step')} \u00b7 ${APP_NAME}`;
+  return `${recommended} of 10 pillars recommended, ${plural(stepsLeft, 'step')} \u00b7 ${APP_NAME}`;
 }
+
+/** Alias kept so callers referencing `pageTitle` work identically. */
+export const pageTitle = tabTitle;
 
 /**
  * Problems and warnings in one line, with their titles; "No warnings." when there are none.
@@ -447,7 +528,7 @@ function concerns(evaluation) {
 }
 
 /**
- * The text behind "Copy summary": the sentence, prescribed architecture with RPO/RTO and concerns, the link.
+ * The text behind "Copy summary": agent summary, 10-pillar posture with RPO/RTO and concerns, and link.
  * @param {Evaluation} evaluation
  * @param {string} url
  * @returns {string}  three lines
@@ -461,7 +542,7 @@ export function planSummary(evaluation, url) {
   const summary = active.length > 0 ? `: ${joinList(active)}` : '';
   return [
     sentenceText(inputs),
-    `${active.length} of 8 pillars recommended${summary}. Blueprint RPO ${resilience.rpoTarget} / RTO ${resilience.rtoTarget} (non-SLA). ${concerns(evaluation)}`,
+    `${active.length} of 10 pillars recommended${summary}. Blueprint RPO ${resilience.rpoTarget} / RTO ${resilience.rtoTarget} (non-SLA). ${concerns(evaluation)}`,
     url,
   ].join('\n');
 }

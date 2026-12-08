@@ -4,9 +4,9 @@
  * and a small floating panel anchored to a button. Used in the sentence, the drawer and beside each reason.
  */
 import { h, icon } from './dom.js';
+import { blankBadges } from './examples.js';
 import { HAVE_PARTS, coerce } from './fields.js';
 import { PART_NAMES } from './names.js';
-import { blankBadges } from './pillars.js';
 
 /**
  * @typedef {import('./types.js').Actions} Actions
@@ -181,7 +181,18 @@ export function fieldView(field, actions) {
   const commit = (value, merge = false) =>
     actions.change(/** @type {Partial<Inputs>} */ ({ [key]: value }), merge ? { mergeKey: key } : undefined);
 
-  const label = h('span', { class: 'field-label', id: labelId, text: field.label });
+  const usesNativeLabel =
+    field.type === 'integer' ||
+    field.type === 'text' ||
+    (field.type !== 'boolean' &&
+      field.type !== 'parts' &&
+      (() => {
+        const opts = optionsOf(field);
+        return !fitsInRow(opts) && opts.length > 8;
+      })());
+  const label = usesNativeLabel
+    ? h('label', { class: 'field-label', id: labelId, for: id, text: field.label })
+    : h('span', { class: 'field-label', id: labelId, text: field.label });
   const help = h('p', { class: 'field-help', id: helpId }, field.help);
   if (field.sources.length > 0) {
     const source = h('button', {
@@ -299,8 +310,16 @@ export function fieldView(field, actions) {
     };
   } else {
     const options = optionsOf(field);
-    if (fitsInRow(options)) {
+    if (fitsInRow(options) && !field.wide) {
       const seg = segmented(options, (value) => commit(value));
+      seg.el.setAttribute('aria-labelledby', labelId);
+      seg.el.setAttribute('aria-describedby', helpId);
+      control = seg.el;
+      sync = (inputs, badges) => seg.set(String(inputs[key]), badges);
+    } else if (field.wide && fitsInRow(options)) {
+      wide = true;
+      const seg = segmented(options, (value) => commit(value));
+      seg.el.classList.add('seg-grid');
       seg.el.setAttribute('aria-labelledby', labelId);
       seg.el.setAttribute('aria-describedby', helpId);
       control = seg.el;
@@ -345,12 +364,19 @@ export function fieldView(field, actions) {
   return {
     el,
     update(model) {
+      /** @type {Record<string, ChoiceBadge>} */
       const badges = blankBadges(model.now.inputs)[key] ?? {};
       sync(model.now.inputs, badges);
       const selectedVal = String(model.now.inputs[key]);
       const activeBadge = badges[selectedVal];
-      if (activeBadge?.note) {
+      const fieldBadge = badges['*'];
+      if (fieldBadge) {
+        noteEl.textContent = fieldBadge.note ? `${fieldBadge.tag}: ${fieldBadge.note}` : fieldBadge.tag;
+        noteEl.className = `blank-note is-${fieldBadge.tone}`;
+        noteEl.hidden = false;
+      } else if (activeBadge?.note) {
         noteEl.textContent = `${activeBadge.tag}: ${activeBadge.note}`;
+        noteEl.className = `blank-note is-${activeBadge.tone}`;
         noteEl.hidden = false;
       } else {
         noteEl.hidden = true;

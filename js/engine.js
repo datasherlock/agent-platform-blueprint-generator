@@ -1,8 +1,8 @@
 // @ts-check
 /**
- * The v2 decision engine (SPEC-v2 section 5).
+ * The v3 decision engine (SPEC-v3 sections 4, 5, 7).
  * Layer A computes low-level platform capability, region, and framework availability.
- * Layer B (`pillars.js`) derives the 8 prescriptive pillars and resilience profile.
+ * Layer B (`pillars.js`) derives the 10 prescriptive pillars and resilience profile.
  * `plan(inputs)` maps the selected pillar options back to low-level flags, decisions, destinations, and request hops.
  */
 import { HAVE_PARTS, PART_IDS, REGIONS } from './fields.js';
@@ -12,6 +12,7 @@ import {
   DEST_NODES,
   PART_IN_SENTENCE,
   PART_NAMES,
+  PILLAR_IDS,
   PRODUCT,
   SENSITIVITY_NAMES,
   STAGE_WORDS,
@@ -36,7 +37,7 @@ import { sourceFor } from './sources.js';
  * @typedef {import('./types.js').Decision} Decision
  * @typedef {import('./types.js').Plan} Plan
  * @typedef {import('./types.js').Hop} Hop
- * @typedef {import('./types.js').SvgNodeId} SvgNodeId
+ * @typedef {import('./types.js').ComponentId} ComponentId
  * @typedef {import('./types.js').Cover} Cover
  * @typedef {import('./types.js').Destination} Destination
  * @typedef {import('./types.js').DestKind} DestKind
@@ -48,7 +49,7 @@ import { sourceFor } from './sources.js';
 
 /** Every low-level rule id. */
 export const RULE_IDS = Object.freeze([
-  'A-REG-GW', 'A-REG-HOST', 'A-REG-ARM', 'A-REG-GOV', 'A-REG-ID', 'A-FW-AUTH', 'A-STAGE',
+  'A-REG-GW', 'A-REG-HOST', 'A-REG-ARM', 'A-REG-GOV', 'A-REG-ID', 'A-REG-MEM', 'A-FW-AUTH', 'A-STAGE',
   'W-ID-1', 'W-ID-2', 'W-ID-3', 'W-OUT-1', 'W-OUT-2', 'W-ARM-1', 'W-ARM-2', 'W-ARM-3', 'W-IN-1', 'W-IN-2',
   'W-GOV-1', 'W-GOV-2', 'W-AUTH-1', 'W-AUTH-2', 'W-AUTH-3', 'W-TEL-1', 'W-TEL-2', 'W-TEL-3',
   'D-GW-ID', 'D-OUT-ACC', 'D-GOV', 'D-AUTH-ID', 'D-AUTH-REG', 'D-ARM',
@@ -58,10 +59,6 @@ export const RULE_IDS = Object.freeze([
 export const WANTS_NEEDED = Object.freeze([
   'W-ID-1', 'W-ID-2', 'W-OUT-1', 'W-ARM-1', 'W-IN-1', 'W-AUTH-1', 'W-AUTH-2', 'W-TEL-1', 'W-TEL-2', 'W-TEL-3',
 ]);
-
-// ---------------------------------------------------------------------------------------------------------
-// Region lists. Each list is checked by a test against the claim, quote or note of the fact named.
-// ---------------------------------------------------------------------------------------------------------
 
 /** @type {readonly { rule: string, fact: SourceId, regions: readonly string[] }[]} */
 export const REGION_LISTS = Object.freeze([
@@ -82,7 +79,8 @@ export const REGION_LISTS = Object.freeze([
     fact: 'gov-regions',
     regions: ['us-central1', 'us-east1', 'us-east4', 'us-west1', 'europe-southwest1', 'europe-west1', 'europe-west4', 'europe-west8'],
   },
-  { rule: 'A-REG-ID', fact: 'id-regions', regions: ['europe-west6', 'europe-west8'] },
+  { rule: 'A-REG-ID', fact: 'id-regions', regions: ['us-west8', 'europe-west6', 'europe-west8'] },
+  { rule: 'A-REG-MEM', fact: 'loc-memory-excluded', regions: ['asia-southeast2', 'australia-southeast2', 'northamerica-northeast2'] },
 ]);
 
 /** @param {string} rule */
@@ -108,10 +106,6 @@ export function secondaryRegionFor(region) {
   return 'us-east1';
 }
 
-// ---------------------------------------------------------------------------------------------------------
-// Small helpers
-// ---------------------------------------------------------------------------------------------------------
-
 const inSentence = (/** @type {PartId} */ part) => PART_IN_SENTENCE[part];
 const startOfSentence = (/** @type {PartId} */ part) => capitalize(PART_IN_SENTENCE[part]);
 const isSensitive = (/** @type {Inputs} */ inputs) => inputs.sensitivity === 'personal' || inputs.sensitivity === 'regulated';
@@ -121,7 +115,7 @@ const isSensitive = (/** @type {Inputs} */ inputs) => inputs.sensitivity === 'pe
  * @param {Inputs} inputs
  */
 export function destinationCount(inputs) {
-  return inputs.mcpServers + inputs.otherAgents + inputs.apis + (inputs.model === 'external' ? 1 : 0);
+  return inputs.mcpServers + inputs.otherAgents + inputs.apis + (inputs.modelMode === 'external-llm' ? 1 : 0);
 }
 
 /**
@@ -134,7 +128,7 @@ export function screenableFor(inputs) {
     in: (inputs.callers === 'app' || inputs.callers === 'agents') && inputs.framework === 'adk' && inputs.host === 'runtime',
     mcp: inputs.mcpServers > 0,
     a2a: inputs.otherAgents > 0,
-    model: inputs.model === 'external',
+    model: inputs.modelMode === 'external-llm',
   };
   return { ...s, any: s.in || s.mcp || s.a2a || s.model };
 }
@@ -143,10 +137,6 @@ export function screenableFor(inputs) {
 function union(...lists) {
   return [...new Set(lists.flat())];
 }
-
-// ---------------------------------------------------------------------------------------------------------
-// Layer A: what can be used here
-// ---------------------------------------------------------------------------------------------------------
 
 /**
  * @typedef {Object} HostCell
@@ -196,7 +186,7 @@ const HOST_TABLE = {
     other: { sources: ['gov-needs-both'] },
   },
   auth: {
-    runtime: { stage: 'preview', sources: ['am-status-preview', 'am-api-preview'], disagrees: ['id-regions'] },
+    runtime: { stage: 'ga', sources: ['id-regions', 'am-what'], disagrees: ['am-status-preview', 'am-api-preview'] },
     cloudrun: { sources: ['am-status-preview'] },
     gke: { sources: ['am-status-preview'] },
     other: { sources: ['am-status-preview'] },
@@ -243,7 +233,7 @@ function regionBlock(part, inputs) {
         rule: 'A-REG-ARM',
         fact: list.fact,
         extra: /** @type {SourceId[]} */ (['arm-same-region']),
-        text: `${name} is not offered in ${region}. The screening template and the door share one region.`,
+        text: `${name} is not offered in ${region}. The screening template and the gateway share one region.`,
       };
     }
   }
@@ -309,16 +299,22 @@ function availabilityOfPart(part, inputs) {
     text = `${capitalize(STAGE_WORDS[stage])} on ${where}, for ${PRODUCT.adk} agents.`;
   }
 
-  const block = regionBlock(part, inputs);
-  if (block) {
-    return { stage, blocked: 'region', text: block.text, sources: union([block.fact], block.extra), disagrees };
+  const reg = regionBlock(part, inputs);
+  if (reg) {
+    return {
+      stage,
+      blocked: 'region',
+      text: reg.text,
+      sources: union(sources, [reg.fact], reg.extra),
+      disagrees,
+    };
   }
 
-  if (!inputs.allowPreview && isPreview(stage)) {
+  if (isPreview(stage) && !inputs.allowPreview) {
     return {
       stage,
       blocked: 'gaOnly',
-      text: `${capitalize(STAGE_WORDS[stage])} here; you asked for generally available features only.`,
+      text: `${capitalize(PART_IN_SENTENCE[part])} ${part === 'governance' || part === 'telemetry' ? 'are' : 'is'} in ${STAGE_WORDS[stage]} here, and Preview features are switched off.`,
       sources,
       disagrees,
     };
@@ -328,65 +324,43 @@ function availabilityOfPart(part, inputs) {
 }
 
 /**
+ * Layer A availability for a low-level PartId.
  * @param {PartId} part
  * @param {Inputs} inputs
  * @returns {Availability}
  */
 export function availability(part, inputs) {
   if (part !== 'access') return availabilityOfPart(part, inputs);
-  const door = availabilityOfPart('gatewayOut', inputs);
-  const onRuntime = inputs.host === 'runtime';
-  /** @type {SourceId[]} */
-  const own = onRuntime ? ['uap-status-egress-ga', 'uap-ga'] : inputs.host === 'other' ? ['uap-status-egress-ga', 'uap-wif-principals'] : ['uap-status-egress-ga'];
-  /** @type {SourceId[]} */
-  const disagrees = ['uap-status-feature-preview'];
-  if (door.blocked) {
-    return {
-      stage: door.stage,
-      blocked: 'needs',
-      text: `Access rules are enforced at the egress gateway. ${door.text}`,
-      sources: union(own, door.sources),
-      disagrees,
-    };
+  const out = availabilityOfPart('gatewayOut', inputs);
+  const stage = inputs.host === 'runtime' ? 'ga' : out.stage;
+  const sources = inputs.host === 'runtime' ? /** @type {SourceId[]} */ (['uap-status-egress-ga']) : out.sources;
+  const disagrees = inputs.host === 'runtime' ? /** @type {SourceId[]} */ (['uap-status-feature-preview']) : [];
+  if (out.blocked) {
+    return { stage, blocked: 'needs', text: `${startOfSentence('access')} are enforced at the egress gateway. ${out.text}`, sources: union(sources, out.sources), disagrees };
   }
-  if (onRuntime) {
-    return {
-      stage: 'ga',
-      blocked: null,
-      text: `${capitalize(STAGE_WORDS.ga)} on ${hostShort('runtime')}, for rules that only allow outbound calls.`,
-      sources: own,
-      disagrees,
-    };
+  if (isPreview(stage) && !inputs.allowPreview) {
+    return { stage, blocked: 'gaOnly', text: `${startOfSentence('access')} are in ${STAGE_WORDS[stage]} here, and Preview features are switched off.`, sources, disagrees };
   }
-  return {
-    stage: door.stage,
-    blocked: null,
-    text: `Access rules follow their egress gateway. ${door.text}`,
-    sources: union(own, door.sources),
-    disagrees,
-  };
+  return { stage, blocked: null, text: `${capitalize(STAGE_WORDS[stage])} on ${hostShort(inputs.host)}.`, sources, disagrees };
 }
 
 /**
- * The first region in REGIONS order with the same prefix where the part (or Model Armor) is not blocked by region.
+ * Picks a fallback region that removes a region block for `part`.
  * @param {PartId} part
  * @param {Inputs} inputs
- * @returns {string}
  */
 export function fallbackRegion(part, inputs) {
-  const target = part === 'access' ? 'gatewayOut' : part;
-  const prefix = inputs.region.split('-')[0];
-  const match = REGIONS.find(
-    (region) => region.split('-')[0] === prefix && availabilityOfPart(target, { ...inputs, region }).blocked !== 'region',
-  );
-  return match ?? 'us-central1';
+  const probe = part === 'access' ? 'gatewayOut' : part;
+  const prefix = inputs.region.split('-')[0] ?? '';
+  const sameArea = prefix ? REGIONS.filter((r) => r.startsWith(`${prefix}-`)) : [];
+  for (const region of [...sameArea, 'us-central1', ...REGIONS]) {
+    if (availability(probe, { ...inputs, region }).blocked !== 'region') return region;
+  }
+  return 'us-central1';
 }
 
-// ---------------------------------------------------------------------------------------------------------
-// Low-level dependency rules & wants (for Decision metadata and checks)
-// ---------------------------------------------------------------------------------------------------------
-
 /**
+ * D-rules: hard dependencies between low-level PartIds.
  * @param {PartId} part
  * @param {Inputs} inputs
  * @param {Screenable} [screenable]
@@ -395,13 +369,13 @@ export function fallbackRegion(part, inputs) {
 export function requirements(part, inputs, screenable = screenableFor(inputs)) {
   /** @type {Requirement[]} */
   const out = [];
-  if (part === 'gatewayIn' || part === 'gatewayOut') {
+  if (part === 'gatewayOut' || part === 'gatewayIn') {
     out.push({
       rule: 'D-GW-ID',
       part,
       needs: 'identity',
-      text: 'An agent placed behind a gateway has to have its own identity. The service rejects it otherwise.',
-      sources: ['gw-needs-identity', 'gw-identity-enforced'],
+      text: `${startOfSentence(part)} requires the agent to have its own identity.`,
+      sources: ['gw-needs-identity', 'gw-identity-not-retro'],
     });
   }
   if (part === 'gatewayOut') {
@@ -409,23 +383,20 @@ export function requirements(part, inputs, screenable = screenableFor(inputs)) {
       rule: 'D-OUT-ACC',
       part,
       needs: 'access',
-      text: 'An egress gateway with no access rule attached blocks every call.',
-      sources: ['gw-egress-default-deny', 'az-v2-needs-uap'],
+      text: 'Without access rules, an egress gateway blocks every destination.',
+      sources: ['gw-egress-default-deny', 'uap-links-identity'],
     });
   }
   if (part === 'governance') {
-    /** @type {SourceId[]} */
-    const sources = ['gov-needs-both', 'gov-connect', 'gov-model-paths'];
-    const text = 'Action rules cover only an agent created with both its own identity and a gateway.';
-    out.push({ rule: 'D-GOV', part, needs: 'gatewayOut', text, sources });
-    out.push({ rule: 'D-GOV', part, needs: 'identity', text, sources });
+    out.push({ rule: 'D-GOV', part, needs: 'gatewayOut', text: 'Action rules attach to an egress gateway.', sources: ['gov-needs-both'] });
+    out.push({ rule: 'D-GOV', part, needs: 'identity', text: 'Action rules require the agent to have its own identity.', sources: ['gov-needs-both'] });
   }
   if (part === 'auth') {
     out.push({
       rule: 'D-AUTH-ID',
       part,
       needs: 'identity',
-      text: 'The agent signs in to the vault with its own identity.',
+      text: 'The credentials vault requires the agent to have its own identity.',
       sources: ['id-agent-authenticates'],
     });
     if (inputs.mcpServers > 0) {
@@ -529,58 +500,63 @@ function wants(inputs, screenable, avail) {
     };
   } else if (sensitive || inputs.untrusted) {
     armor = {
-      wanted: 'optional',
-      tier: 'recommended',
+      wanted: 'notNeeded',
+      tier: 'convention',
       rule: 'W-ARM-2',
-      why: `Screening on a gateway would not read any of this agent's traffic. It covers tool-server calls, some agent-to-agent calls, outside models in one format, and messages to ${PRODUCT.adk} agents on ${PRODUCT.runtime}.`,
-      sources: ['arm-egress-mcp', 'arm-egress-llm-openai', 'arm-ingress-non-adk'],
+      why: 'Nothing on this agent passes through a place that gateway screening reads.',
+      sources: ['c-screen-when', 'arm-egress-llm-openai'],
     };
   } else {
     armor = {
       wanted: 'optional',
       tier: 'convention',
       rule: 'W-ARM-3',
-      why: 'Nothing you described calls for screening. It can be attached to a gateway later.',
-      sources: ['c-screen-when', 'arm-screens'],
+      why: 'Add screening if the agent starts reading outside text or sensitive data.',
+      sources: ['c-screen-when'],
     };
   }
 
-  const screeningComes = armor.rule === 'W-ARM-1' && !avail.armor.blocked;
   /** @type {Want} */
   const gatewayIn =
-    screeningComes && screenable.in
+    inputs.callers === 'ge'
       ? {
-          wanted: 'needed',
-          tier: 'recommended',
-          rule: 'W-IN-1',
-          why: 'Messages from callers and replies to them are screened at a ingress gateway.',
-          sources: ['gw-screen-stops', 'gw-screens-reply', 'arm-ingress-streamquery-only'],
-        }
-      : {
-          wanted: 'optional',
-          tier: 'recommended',
+          wanted: 'notNeeded',
+          tier: 'convention',
           rule: 'W-IN-2',
-          why:
-            'A ingress gateway with nothing attached lets everything through. It earns its place only when content screening is attached.' +
-            (inputs.callers === 'ge' ? ` No page read says whether a call from ${PRODUCT.ge} passes an agent's ingress gateway.` : ''),
-          sources: inputs.callers === 'ge' ? ['gw-ingress-open-by-default', 'az-ingress-one-policy', 'c-ge-ingress'] : ['gw-ingress-open-by-default', 'az-ingress-one-policy'],
-        };
+          why: `Employees reach the agent through ${PRODUCT.ge}; gateway policies cover tool and agent calls.`,
+          sources: ['c-ge-ingress', 'ge-model-armor-not-auto'],
+        }
+      : screenable.in && armorNeeded
+        ? {
+            wanted: 'needed',
+            tier: 'required',
+            rule: 'W-IN-1',
+            why: 'The ingress gateway is required here because screening inspects incoming caller messages there.',
+            sources: ['gw-door', 'arm-screens'],
+          }
+        : {
+            wanted: 'optional',
+            tier: 'convention',
+            rule: 'W-IN-2',
+            why: 'No incoming traffic here is screened by a gateway, so an ingress gateway is optional.',
+            sources: ['c-ge-ingress', 'arm-ingress-non-adk'],
+          };
 
   /** @type {Want} */
   const governance =
-    inputs.actions === 'write'
+    inputs.actions === 'write' && inputs.enableGovernance && !avail.governance.blocked
       ? {
-          wanted: 'optional',
-          tier: 'convention',
+          wanted: 'needed',
+          tier: 'chosen',
           rule: 'W-GOV-1',
-          why: 'The agent can change things. Action rules can check each proposed action against rules you write. They are in Preview and need network set-up, so the choice is yours.',
-          sources: ['c-rules-when', 'gov-every-action', 'gov-preview'],
+          why: 'You opted into Semantic governance (Preview) so proposed tool actions are checked against plain-language rules.',
+          sources: ['c-rules-when', 'gov-every-action'],
         }
       : {
           wanted: 'notNeeded',
           tier: 'convention',
           rule: 'W-GOV-2',
-          why: 'The agent only reads. Action rules matter once it can send, pay or update.',
+          why: 'The agent only reads or uses deterministic application checks; Semantic governance stays off unless opted in.',
           sources: ['c-rules-when', 'gov-only-tool-calls'],
         };
 
@@ -617,7 +593,7 @@ function wants(inputs, screenable, avail) {
           wanted: 'needed',
           tier: 'recommended',
           rule: 'W-TEL-1',
-          why: `Already on for a new ${PRODUCT.adk} agent on ${PRODUCT.runtime}. The plan sets the switch explicitly.`,
+          why: `Already on for a new ${PRODUCT.adk} agent on ${PRODUCT.runtime}. The plan sets telemetry capture explicitly.`,
           sources: ['obs-default-on-tracing', 'obs-env-telemetry'],
         }
       : (framework === 'langchain' || framework === 'langgraph') && host === 'runtime'
@@ -641,15 +617,15 @@ function wants(inputs, screenable, avail) {
 
 /** @type {Record<PartId, InputKey[]>} */
 const DECIDED_BY = {
-  identity: ['criticality', 'host'],
+  identity: ['criticality', 'host', 'idpStack'],
   gatewayIn: ['callers', 'sensitivity', 'untrusted'],
-  gatewayOut: ['mcpServers', 'otherAgents', 'apis', 'model', 'criticality', 'sensitivity'],
+  gatewayOut: ['mcpServers', 'otherAgents', 'apis', 'modelMode', 'criticality', 'sensitivity'],
   registry: ['mcpServers', 'otherAgents', 'apis'],
   access: ['mcpServers', 'otherAgents', 'apis'],
-  armor: ['sensitivity', 'untrusted', 'mcpServers', 'otherAgents', 'model'],
+  armor: ['sensitivity', 'untrusted', 'mcpServers', 'otherAgents', 'modelMode'],
   governance: ['actions', 'enableGovernance'],
-  auth: ['creds', 'framework'],
-  telemetry: ['framework', 'host'],
+  auth: ['creds', 'framework', 'secretsStack'],
+  telemetry: ['framework', 'host', 'evalMode', 'siemStack'],
 };
 
 /** @type {Record<Exclude<import('./types.js').Blocked, null>, InputKey[]>} */
@@ -661,11 +637,8 @@ const BLOCKED_BY = {
   needs: ['region', 'allowPreview'],
 };
 
-// ---------------------------------------------------------------------------------------------------------
-// Plan assembly (SPEC-v2 §5.2 & §5.3)
-// ---------------------------------------------------------------------------------------------------------
-
 /**
+ * Evaluates all 10 pillars and maps them to low-level PartId decisions, destinations, and request hops.
  * @param {Inputs} inputs
  * @returns {Plan}
  */
@@ -681,6 +654,7 @@ export function plan(inputs) {
     govRegions: regionList('A-REG-GOV').regions,
     idPreviewRegions: regionList('A-REG-ID').regions,
     hostRegions: regionList('A-REG-HOST:cloudrun').regions,
+    memoryExcluded: regionList('A-REG-MEM').regions,
   };
 
   const { pillars, resilience } = recommendPillars(inputs, {
@@ -691,12 +665,12 @@ export function plan(inputs) {
     secondaryRegion: secondaryRegionFor,
   });
 
-  // SPEC-v2 §5.2: derive low-level PartId inclusion from selected pillar options.
   const gwOpt = pillars.gateway.verdict === 'recommended' ? pillars.gateway.selectedOption.id : 'defer';
   const idOpt = pillars.identity.verdict === 'recommended' ? pillars.identity.selectedOption.id : 'defer';
+  const secOpt = pillars.secrets.verdict === 'recommended' ? pillars.secrets.selectedOption.id : 'defer';
   const guardOpt = pillars.guardrails.verdict === 'recommended' ? pillars.guardrails.selectedOption.id : 'defer';
-  const catOpt = pillars.catalog.verdict === 'recommended' ? pillars.catalog.selectedOption.id : 'defer';
-  const obsOpt = pillars.observe.verdict === 'recommended' ? pillars.observe.selectedOption.id : 'defer';
+  const toolsOpt = pillars.tools.verdict === 'recommended' ? pillars.tools.selectedOption.id : 'defer';
+  const evalOpt = pillars.eval.verdict === 'recommended' ? pillars.eval.selectedOption.id : 'defer';
 
   const gatewayOut = (gwOpt === 'gw-managed' || gwOpt === 'gw-apigee-extproc') && !avail.gatewayOut.blocked;
   const apigeeExtProc = gwOpt === 'gw-apigee-extproc' && !avail.gatewayOut.blocked;
@@ -705,9 +679,9 @@ export function plan(inputs) {
   const governance = guardOpt === 'guard-gw-armor-sgp' && !avail.governance.blocked && gatewayOut;
   const gatewayIn = gatewayOut && !avail.gatewayIn.blocked && screenable.in && armor;
   const identity = (idOpt === 'id-agent-identity' || idOpt === 'id-agent-identity-secret') && !avail.identity.blocked;
-  const auth = idOpt === 'id-agent-identity' && inputs.creds !== 'none' && !avail.auth.blocked;
-  const registry = (catOpt === 'cat-registry-auto' || catOpt === 'cat-registry-manual' || catOpt === 'cat-apigee-hub') && !avail.registry.blocked;
-  const telemetry = obsOpt !== 'defer' && !avail.telemetry.blocked;
+  const auth = secOpt === 'sec-auth-manager' && identity && inputs.secretsStack === 'gcp-native' && inputs.creds !== 'none' && !avail.auth.blocked;
+  const registry = (toolsOpt === 'tools-governed-mcp' || toolsOpt === 'tools-direct-secret' || toolsOpt === 'tools-apigee-mcp') && !avail.registry.blocked;
+  const telemetry = evalOpt !== 'defer' && !avail.telemetry.blocked;
 
   /** @type {Record<PartId, boolean>} */
   const included = { identity, gatewayIn, gatewayOut, registry, access, armor, governance, auth, telemetry };
@@ -812,13 +786,19 @@ export function plan(inputs) {
   const network = networkFor(inputs, included);
   const watchOnly = included.gatewayOut && !inputs.have.includes('gatewayOut');
 
-  const counts = { needed: 0, optional: 0, notNeeded: 0, unavailable: 0, preview: 0, fixed: 0 };
+  let recommended = 0;
+  let defer = 0;
+  for (const pid of PILLAR_IDS) {
+    if (pillars[pid].verdict === 'recommended') recommended++;
+    else defer++;
+  }
+  const counts = { recommended, defer, needed: 0, optional: 0, notNeeded: 0, unavailable: 0, preview: 0, fixed: 0 };
   for (const part of PART_IDS) {
     const decision = decisions[part];
     counts[decision.status]++;
     if (decision.included && isPreview(decision.availability.stage)) counts.preview++;
   }
-  counts.fixed = (included.identity ? 1 : 0) + (inputs.cmek ? 1 : 0) + (network.needed ? 1 : 0);
+  counts.fixed = (included.identity ? 1 : 0) + (inputs.encryption !== 'google-managed' ? 1 : 0) + (network.needed ? 1 : 0);
 
   /** @type {Plan} */
   const result = {
@@ -849,25 +829,31 @@ export function plan(inputs) {
  */
 function networkFor(inputs, included) {
   if (!included.gatewayOut) {
-    return { needed: false, why: 'No egress gateway, so there is no network link to prepare.', sources: ['gwn-internet-no-vpc'] };
+    return {
+      needed: false,
+      why: inputs.sandbox
+        ? 'Sandbox egress uses its own Private Service Connect interface and Cloud Network Address Translation (NAT) without an egress gateway link.'
+        : 'No egress gateway, so there is no gateway network link to prepare.',
+      sources: inputs.sandbox ? ['sb-egress-via-psc', 'sb-internet-needs-nat'] : ['gwn-internet-no-vpc'],
+    };
   }
   const why = [];
   /** @type {SourceId[]} */
   const sources = [];
   if (inputs.privateDest) {
-    why.push('Some destinations are on a private network, which the egress gateway reaches through a network link.');
+    why.push('Some destinations sit on a private VPC reached via Private Service Connect.');
     sources.push('gwn-when-vpc');
   }
   if (inputs.vpcsc) {
-    why.push("The service perimeter is enforced on the door's traffic only through a network link.");
+    why.push('The service perimeter is enforced on egress gateway traffic through a network attachment.');
     sources.push('gwn-vpcsc-needs-vpc');
   }
   if (included.governance) {
-    why.push('The egress gateway reaches the action-rules engine over a private network.');
+    why.push('The egress gateway reaches the semantic governance engine over a private network.');
     sources.push('gov-gateway-vpc');
   }
   if (!why.length) return { needed: false, why: 'Public destinations need no network set-up.', sources: ['gwn-internet-no-vpc'] };
-  return { needed: true, why: why.join(' '), sources };
+  return { needed: true, why: why.join(' '), sources: union(sources) };
 }
 
 /**
@@ -883,6 +869,7 @@ function destinationsFor(inputs, included, armorOn, guardOpt, gwOpt) {
   const rules = included.governance;
   const directOrApigeeGuard = guardOpt === 'guard-direct-armor' || guardOpt === 'guard-apigee-armor';
   const altGateway = gwOpt === 'gw-alb-armor-swp' || gwOpt === 'gw-apigee-standalone';
+  const isExternalModel = inputs.modelMode === 'external-llm';
 
   /** @param {SourceId[]} sources @returns {Cover} */
   const allowed = (sources) =>
@@ -921,27 +908,26 @@ function destinationsFor(inputs, included, armorOn, guardOpt, gwOpt) {
   rows.push({
     kind: 'model',
     count: 1,
-    label: inputs.model === 'external' ? 'Outside AI model' : 'AI model',
+    label: isExternalModel ? 'Outside AI model' : inputs.modelMode === 'model-garden-3p' ? 'Model Garden MaaS' : 'Gemini model',
     covers: {
       allowed: allowed(['gw-llm-access']),
-      screened:
-        inputs.model === 'google'
-          ? directOrApigeeGuard
-            ? {
-                mark: 'yes',
-                text: 'Screened directly via Model Armor REST API or Apigee SanitizeUserPrompt before Gemini calls.',
-                sources: ['alt-arm-direct-sanitize-prompt', 'alt-gw-apigee-sanitize-prompt'],
-              }
-            : {
-                mark: 'no',
-                text: `Calls to ${PRODUCT.gemini} models are not screened at the door. Use Direct Model Armor API or Apigee for prompt screening.`,
-                sources: ['arm-egress-llm-openai', 'arm-direct-generatecontent', 'arm-direct-fail-open'],
-              }
-          : armorOn.out
-            ? { mark: 'partly', text: `Only ${PRODUCT.openai}-format calls that are not streamed.`, sources: ['arm-egress-llm-openai', 'arm-egress-llm-no-streaming'] }
-            : directOrApigeeGuard
-              ? { mark: 'yes', text: 'Screened via Direct Model Armor API or Apigee.', sources: ['alt-arm-direct-sanitize-prompt', 'alt-gw-apigee-sanitize-prompt'] }
-              : { mark: 'no', text: 'Nothing screens calls to the outside model.', sources: ['arm-egress-llm-openai', 'arm-egress-llm-no-streaming'] },
+      screened: !isExternalModel
+        ? directOrApigeeGuard
+          ? {
+              mark: 'yes',
+              text: 'Screened directly via Model Armor REST API or Apigee SanitizeUserPrompt before model calls.',
+              sources: ['alt-arm-direct-sanitize-prompt', 'alt-gw-apigee-sanitize-prompt'],
+            }
+          : {
+              mark: 'no',
+              text: `Calls to ${PRODUCT.gemini} or Vertex AI models are not screened at the egress gateway. Use Direct Model Armor API or Apigee.`,
+              sources: ['arm-egress-llm-openai', 'arm-direct-generatecontent', 'arm-direct-fail-open'],
+            }
+        : armorOn.out
+          ? { mark: 'partly', text: `Only ${PRODUCT.openai}-format calls that are not streamed.`, sources: ['arm-egress-llm-openai', 'arm-egress-llm-no-streaming'] }
+          : directOrApigeeGuard
+            ? { mark: 'yes', text: 'Screened via Direct Model Armor API or Apigee.', sources: ['alt-arm-direct-sanitize-prompt', 'alt-gw-apigee-sanitize-prompt'] }
+            : { mark: 'no', text: 'Nothing screens calls to the outside model.', sources: ['arm-egress-llm-openai', 'arm-egress-llm-no-streaming'] },
       judged: na('Action rules judge what the model proposes, not the call to the model.', ['gov-acts-on-reply']),
     },
     sources: ['model-gets-context', 'gw-llm-access'],
@@ -1027,12 +1013,12 @@ function destinationsFor(inputs, included, armorOn, guardOpt, gwOpt) {
 }
 
 /**
- * Request path hops using SvgNodeId (SPEC-v2 §5.3).
+ * Request path hops using unique ComponentId nodes (SPEC-v3 section 7).
  * @param {Plan} p
  * @returns {Hop[]}
  */
 function flowFor(p) {
-  const { inputs, decisions, armorOn, pillars } = p;
+  const { inputs, decisions, armorOn, pillars, resilience } = p;
   const has = (/** @type {PartId} */ part) => decisions[part].included;
   const drawn = (/** @type {DestKind} */ kind) => p.destinations.some((row) => row.kind === kind);
   const gwActive = pillars.gateway.verdict === 'recommended';
@@ -1040,29 +1026,58 @@ function flowFor(p) {
   const guardActive = pillars.guardrails.verdict === 'recommended';
   const guardOpt = guardActive ? pillars.guardrails.selectedOption.id : 'defer';
   const idActive = pillars.identity.verdict === 'recommended';
-  const obsActive = pillars.observe.verdict === 'recommended';
+  const evalActive = pillars.eval.verdict === 'recommended';
 
   const ingressActive = gwActive && (has('gatewayIn') || gwOpt === 'gw-alb-armor-swp' || gwOpt === 'gw-apigee-standalone');
   const screenInActive = guardActive && (armorOn.in || guardOpt === 'guard-direct-armor' || guardOpt === 'guard-apigee-armor');
   const screenOutActive = guardActive && (armorOn.out || guardOpt === 'guard-direct-armor' || guardOpt === 'guard-apigee-armor');
+
+  const geOnRuntime = inputs.callers === 'ge' && inputs.host === 'runtime';
+  /** @type {ComponentId[]} */
+  const edgeNodes = [];
+  if (!geOnRuntime && (resilience.multiRegionActive || gwOpt === 'gw-alb-armor-swp')) edgeNodes.push('cloud-armor');
+  if (!geOnRuntime && (gwOpt === 'gw-alb-armor-swp' || (resilience.multiRegionActive && (inputs.host === 'cloudrun' || inputs.host === 'runtime' || inputs.host === 'other')))) {
+    edgeNodes.push('global-alb');
+  }
+  if (!geOnRuntime && resilience.multiRegionActive && inputs.host === 'gke') edgeNodes.push('gke-mcg');
+  if (gwOpt === 'gw-apigee-standalone' || gwOpt === 'gw-apigee-extproc') edgeNodes.push('apigee-edge');
+  if (!geOnRuntime && resilience.haMode === 'customer-engineered' && inputs.host === 'runtime' && gwOpt !== 'gw-apigee-extproc' && gwOpt !== 'gw-apigee-standalone') {
+    edgeNodes.push('cloudrun-facade');
+  }
+  if (has('gatewayIn')) edgeNodes.push('gateway-in');
+  if (!edgeNodes.length) edgeNodes.push('caller', 'compute');
+
+  /** @type {ComponentId[]} */
+  const stateNodes = [];
+  if (pillars.memory.verdict === 'recommended') {
+    const memId = pillars.memory.selectedOption.id;
+    if (memId === 'mem-external-spanner') stateNodes.push('spanner-dr');
+    else if (memId === 'mem-memory-bank') stateNodes.push('sessions', 'memory-bank');
+    else stateNodes.push('sessions');
+  }
 
   /** @type {Hop[]} */
   const hops = [];
 
   hops.push({
     id: 'sign-in',
-    nodes: ['caller'],
-    pillar: null,
+    nodes: inputs.idpStack === 'byo-idp' ? ['caller', 'idp-byo'] : ['caller'],
+    pillar: inputs.idpStack === 'byo-idp' ? 'identity' : null,
     part: null,
     active: true,
     title: 'Caller sends a request',
-    text: inputs.callers === 'app' ? 'The person signs in to your app, and the app calls the agent.' : `${CALLER_WORDS[inputs.callers].subject} sends the agent a request.`,
-    sources: inputs.callers === 'app' ? ['cust-signs-in'] : [],
+    text:
+      inputs.idpStack === 'byo-idp'
+        ? 'The caller signs in via Okta or Microsoft Entra ID using Workforce Identity Federation (1,000 req/min/org quota).'
+        : inputs.callers === 'app'
+          ? 'The person signs in to your app, and the app calls the agent.'
+          : `${CALLER_WORDS[inputs.callers].subject} sends the agent a request.`,
+    sources: inputs.idpStack === 'byo-idp' ? ['byo-idp-workforce', 'byo-idp-workforce-vs-workload'] : inputs.callers === 'app' ? ['cust-signs-in'] : [],
   });
 
   hops.push({
     id: 'in-door',
-    nodes: ['caller', 'gateway'],
+    nodes: [...new Set(edgeNodes)],
     pillar: 'gateway',
     part: 'gatewayIn',
     active: ingressActive,
@@ -1081,9 +1096,16 @@ function flowFor(p) {
         : ['alt-gw-apigee-frontend-or-alb'],
   });
 
+  /** @type {ComponentId[]} */
+  const inScreenNodes = [];
+  if (has('gatewayIn')) inScreenNodes.push('gateway-in');
+  else if (guardOpt === 'guard-apigee-armor') inScreenNodes.push('apigee-edge');
+  if (screenInActive) inScreenNodes.push('model-armor');
+  if (!inScreenNodes.length) inScreenNodes.push('caller', 'compute');
+
   hops.push({
     id: 'in-screen',
-    nodes: ['gateway', 'guardrails'],
+    nodes: [...new Set(inScreenNodes)],
     pillar: 'guardrails',
     part: 'armor',
     active: screenInActive,
@@ -1098,29 +1120,29 @@ function flowFor(p) {
 
   hops.push({
     id: 'run',
-    nodes: ['deploy', 'resilience'],
+    nodes: ['compute', ...stateNodes],
     pillar: 'deploy',
     part: null,
     active: true,
     title: 'Agent starts work',
-    text: `The agent runs on ${hostLabel(inputs.host, p.multiRegionActive)}.`,
+    text: `The agent runs on ${hostLabel(inputs.host, p.multiRegionActive)}${stateNodes.length ? ' and loads session state' : ''}.`,
     sources: inputs.host === 'runtime' ? ['rt-managed'] : pillars.deploy.selectedOption.sources,
   });
 
   hops.push({
     id: 'model-ask',
-    nodes: ['deploy', 'gateway', 'dest:model'],
-    pillar: null,
+    nodes: ['compute', ...(has('gatewayOut') ? /** @type {ComponentId[]} */ (['gateway-out']) : gwOpt === 'gw-apigee-standalone' ? /** @type {ComponentId[]} */ (['apigee-edge']) : []), 'model-endpoint'],
+    pillar: 'model',
     part: null,
     active: true,
     title: 'Ask the model',
-    text: `The agent sends the request and its tool list to its AI model${has('gatewayOut') ? ', through the egress gateway' : ''}.`,
-    sources: has('gatewayOut') ? ['model-gets-context', 'gw-outbound'] : ['model-gets-context'],
+    text: `The agent sends the prompt and tool schema to ${inputs.modelMode === 'external-llm' ? 'an external Large Language Model (LLM) API' : pillars.model.selectedOption.shortName}${has('gatewayOut') ? ' through the egress gateway' : ''}.`,
+    sources: has('gatewayOut') ? ['model-gets-context', 'gw-llm-access', ...pillars.model.selectedOption.sources] : ['model-gets-context', ...pillars.model.selectedOption.sources],
   });
 
   hops.push({
     id: 'gov-check',
-    nodes: ['dest:model', 'guardrails'],
+    nodes: has('governance') ? ['model-endpoint', 'semantic-gov'] : ['model-endpoint', 'compute'],
     pillar: 'guardrails',
     part: 'governance',
     active: has('governance'),
@@ -1131,40 +1153,65 @@ function flowFor(p) {
     sources: ['gov-acts-on-reply', 'gov-sends-to-engine', 'gov-removes-action'],
   });
 
+  /** @type {ComponentId[]} */
+  const selfNodes = ['compute', 'identity'];
+  if (has('gatewayOut')) selfNodes.push('gateway-out');
+  if (inputs.encryption !== 'google-managed') selfNodes.push('kms-ekm');
+  selfNodes.push('model-endpoint');
+  if (inputs.googleData) selfNodes.push('dest:data');
+  if (inputs.secretsStack === 'hashicorp-vault') selfNodes.push('hashicorp-vault');
   hops.push({
     id: 'as-itself',
-    nodes: ['deploy', 'identity'],
+    nodes: [...new Set(selfNodes)],
     pillar: 'identity',
     part: 'identity',
     active: idActive,
-    title: 'Act as itself',
+    title: 'Federated auth',
     text: has('identity')
-      ? 'The agent calls out under its own Agent Identity, which no other workload shares.'
+      ? 'Secretless federated auth: Secure Production Identity Framework for Everyone (SPIFFE) or OIDC tokens authenticate IAM, Vault, or OIDC endpoints directly.'
       : idActive
-        ? `The agent acts under ${pillars.identity.selectedOption.name}.`
+        ? `Federated workload auth acts under ${pillars.identity.selectedOption.name}.`
         : 'The agent calls out without a dedicated identity.',
-    sources: has('identity') ? ['id-own-id', 'id-not-shared'] : pillars.identity.selectedOption.sources,
+    sources: has('identity') ? ['id-own-id', 'id-spiffe-id', 'id-oidc-external', 'id-principal-format'] : pillars.identity.selectedOption.sources,
   });
 
-  if (inputs.creds !== 'none') {
+  if (inputs.creds !== 'none' || inputs.secretsStack === 'hashicorp-vault') {
+    /** @type {ComponentId} */
+    const vaultNode = has('auth') ? 'auth-manager' : inputs.secretsStack === 'hashicorp-vault' ? 'hashicorp-vault' : 'secret-manager';
+    /** @type {ComponentId[]} */
+    const credNodes = ['identity', vaultNode];
+    if (vaultNode === 'auth-manager') {
+      credNodes.push('catalog');
+      if (inputs.creds === 'user') credNodes.push('caller');
+    }
+    if (has('gatewayOut')) credNodes.push('gateway-out');
+    if (inputs.encryption !== 'google-managed' && vaultNode === 'secret-manager') credNodes.push('kms-ekm');
+    if (inputs.mcpServers > 0) credNodes.push('tools-mcp');
+    if (inputs.apis > 0) credNodes.push('dest:api');
     hops.push({
       id: 'credential',
-      nodes: ['identity', 'tools'],
-      pillar: 'identity',
+      nodes: [...new Set(credNodes)],
+      pillar: 'secrets',
       part: 'auth',
       active: idActive,
-      title: 'Attach the credential',
+      title: 'Brokered credential',
       text: has('auth')
-        ? "The vault attaches the key or the person's sign-in. The agent's code never sees it."
-        : 'The agent fetches external keys from Secret Manager using its IAM identity.',
-      sources: has('auth') ? ['id-attaches-credential', 'id-no-raw-password'] : ['alt-sec-secret-manager'],
+        ? 'Brokered auth: Auth Manager checks Secure Production Identity Framework for Everyone (SPIFFE), reads the Agent Registry binding, and attaches tokens.'
+        : inputs.secretsStack === 'hashicorp-vault'
+          ? 'Brokered or federated secrets: the agent retrieves dynamic leases from customer-operated HashiCorp Vault.'
+          : 'Brokered secrets: Secret Manager supplies stored keys and external credentials using the agent IAM identity.',
+      sources: has('auth') ? ['id-agent-authenticates', 'id-attaches-credential', 'reg-binding-auth', 'id-no-raw-password'] : pillars.secrets.selectedOption.sources,
     });
   }
 
   const listed = has('access') && has('registry');
+  /** @type {ComponentId[]} */
+  const outNodes = [has('gatewayOut') ? 'gateway-out' : gwOpt === 'gw-apigee-standalone' ? 'apigee-edge' : 'gateway-out'];
+  if (has('access')) outNodes.push('access-uap');
+  if (has('registry')) outNodes.push('catalog');
   hops.push({
     id: 'out-check',
-    nodes: ['gateway', 'catalog'],
+    nodes: [...new Set(outNodes)],
     pillar: 'gateway',
     part: 'access',
     active: gwActive,
@@ -1172,16 +1219,23 @@ function flowFor(p) {
     text: !gwActive
       ? 'Gateway checks are deferred for this prototype.'
       : listed
-        ? 'The egress gateway checks access rules, then the approved list. No matching rule, no call.'
+        ? 'The egress gateway checks IAM Unified Access Policies against Agent Registry. No matching rule, no call.'
         : gwOpt === 'gw-alb-armor-swp'
           ? 'Secure Web Proxy enforces outbound domain and URL allowlists.'
           : 'The outbound gateway checks whether the destination is allowed.',
     sources: listed ? ['gw-outbound-checks', 'gw-queries-registry', 'gw-blocked-by-default'] : pillars.gateway.selectedOption.sources,
   });
 
+  /** @type {ComponentId[]} */
+  const outScreenNodes = ['model-armor'];
+  if (inputs.sandbox) outScreenNodes.push('sandbox-exec');
+  if (inputs.mcpServers > 0) outScreenNodes.push('tools-mcp');
+  if (inputs.otherAgents > 0) outScreenNodes.push('dest:a2a');
+  if (inputs.apis > 0) outScreenNodes.push('dest:api');
+  if (inputs.mcpServers + inputs.otherAgents + inputs.apis === 0) outScreenNodes.push('model-endpoint');
   hops.push({
     id: 'out-screen',
-    nodes: ['guardrails', 'tools'],
+    nodes: [...new Set(outScreenNodes)],
     pillar: 'guardrails',
     part: 'armor',
     active: screenOutActive,
@@ -1194,23 +1248,53 @@ function flowFor(p) {
     sources: armorOn.out ? ['arm-screens', 'arm-egress-mcp'] : ['alt-arm-direct-sanitize-response'],
   });
 
+  const hasRag = inputs.ragMode !== 'none';
   const answering = /** @type {const} */ (['mcp', 'agent', 'api', 'google']).filter((kind) => drawn(kind));
-  if (answering.length) {
+  if (answering.length || inputs.sandbox || hasRag) {
+    /** @type {ComponentId[]} */
+    const destNodes = [
+      ...new Set([
+        ...answering.map((kind) => DEST_NODES[kind]),
+        ...(hasRag ? /** @type {ComponentId[]} */ (['rag-grounding']) : []),
+        ...(inputs.sandbox ? /** @type {ComponentId[]} */ (['sandbox-exec']) : []),
+      ]),
+    ];
+    const ragPhrase =
+      inputs.ragMode === 'vertex-ai-search'
+        ? 'Agent Search grounds responses over enterprise stores.'
+        : inputs.ragMode === 'rag-engine'
+          ? 'Vertex AI Retrieval-Augmented Generation (RAG) Engine retrieves grounded corpus passages.'
+          : inputs.ragMode === 'google-search'
+            ? 'Grounding with Google Search retrieves public web context.'
+            : inputs.ragMode === 'byo-vector'
+              ? 'AlloyDB or Cloud Spanner vector indexes return grounded context.'
+              : '';
+    const answerText = [
+      answering.length ? 'Each approved destination checks the credential and answers.' : '',
+      ragPhrase,
+      inputs.sandbox ? 'Agent Sandbox executes isolated code or browser actions.' : '',
+    ]
+      .filter(Boolean)
+      .join(' ');
     hops.push({
       id: 'answer',
-      nodes: /** @type {SvgNodeId[]} */ (answering.map((kind) => DEST_NODES[kind])),
-      pillar: null,
+      nodes: destNodes,
+      pillar: 'tools',
       part: null,
       active: true,
-      title: 'Destination answers',
-      text: 'Each approved destination checks the credential and answers.',
-      sources: ['id-tool-validates'],
+      title: hasRag && !answering.length && !inputs.sandbox ? 'Ground and answer' : 'Destination answers',
+      text: answerText,
+      sources: [
+        ...(answering.length ? /** @type {SourceId[]} */ (['id-tool-validates']) : []),
+        ...(hasRag ? pillars.tools.selectedOption.sources.slice(0, 3) : []),
+        ...(inputs.sandbox ? /** @type {SourceId[]} */ (['sb-ga', 'sb-no-inherited-identity']) : []),
+      ],
     });
   }
 
   hops.push({
     id: 'reply-screen',
-    nodes: ['guardrails', 'caller'],
+    nodes: ['model-armor', 'caller'],
     pillar: 'guardrails',
     part: 'armor',
     active: screenInActive,
@@ -1219,17 +1303,24 @@ function flowFor(p) {
     sources: armorOn.in ? ['gw-screens-reply', 'gw-reply-verdict'] : ['alt-arm-direct-sanitize-response'],
   });
 
+  /** @type {ComponentId[]} */
+  const recordNodes = ['cloud-trace-log'];
+  if (inputs.evalMode !== 'manual') recordNodes.push('eval-engine');
+  if (inputs.siemStack === 'byo-siem') recordNodes.push('log-router-pubsub', 'external-siem');
   hops.push({
     id: 'record',
-    nodes: ['observe'],
-    pillar: 'observe',
+    nodes: recordNodes,
+    pillar: 'eval',
     part: 'telemetry',
-    active: obsActive,
+    active: evalActive || decisions.telemetry.included,
     title: 'Keep the record',
-    text: obsActive
-      ? 'Traces, logs, and evaluation metrics record what the agent and gateway did.'
-      : 'No records: nobody can trace this request.',
-    sources: pillars.observe.selectedOption.sources,
+    text:
+      inputs.siemStack === 'byo-siem'
+        ? 'Traces feed Cloud Trace and evaluations while Log Router streams logs to external Security Information and Event Management (SIEM).'
+        : evalActive
+          ? 'Traces, logs, and evaluation scores record what the agent and gateway did.'
+          : 'Logs and traces record execution; formal CI/CD evaluation checks are deferred.',
+    sources: pillars.eval.selectedOption.sources,
   });
 
   return hops;

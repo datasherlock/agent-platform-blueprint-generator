@@ -93,4 +93,29 @@ export const CONVENTIONS = {
     id: 'c-portability',
     note: 'Open standards (MCP, A2A, OpenTelemetry Protocol, OCI containers, Workload Identity Federation) keep workloads portable across clouds. Agent Runtime, Auth Manager, and Semantic Governance remain Google Cloud specific.',
   },
+  'c-byo-hcv': {
+    kind: 'none',
+    id: 'c-byo-hcv',
+    note: 'Google Cloud documentation does not list a native HashiCorp Vault integration for Agent Runtime or Auth Manager. HashiCorp Vault is also not a Cloud External Key Manager (EKM) partner, so using it is a customer-engineered pattern.',
+  },
+  'c-defer-stateless': {
+    kind: 'none',
+    id: 'c-defer-stateless',
+    note: 'The documentation does not define when managed Sessions or Memory Bank should be deferred. This studio marks Memory and State deferred when stateless operation is chosen.',
+  },
+  'c-model-pt-guidance': {
+    kind: 'none',
+    id: 'c-model-pt-guidance',
+    note: 'The documentation describes when Provisioned Throughput fits best, not a mandatory threshold. This studio recommends it for Tier 1 mission-critical workloads with steady high traffic.',
+  },
+  'c-eval-ci-gate': {
+    kind: 'none',
+    id: 'c-eval-ci-gate',
+    note: 'Google Cloud documents offline, online, and simulated evaluations, not a mandatory release gate rule. This studio recommends CI/CD offline evaluation before production promotion.',
+  },
+  'c-cloudrun-mcp-sa-impersonation': {
+    kind: 'none',
+    id: 'c-cloudrun-mcp-sa-impersonation',
+    note: 'Google Cloud documents Identity-Aware Proxy (IAP) roles for Cloud Run Model Context Protocol (MCP) servers, not native Cloud Run IAM impersonation. When a Secure Production Identity Framework for Everyone (SPIFFE) agent calls a non-IAP server, use Service Account Impersonation and X-Serverless-Authorization.',
+  },
 };

@@ -24,6 +24,7 @@
  */
 import { FACTS } from './facts.js';
 import { hostShort } from './names.js';
+import { SOURCES } from './sources.js';
 
 /** @param {Plan} plan @param {PartId} part */
 const has = (plan, part) => Boolean(plan.decisions?.[part]?.included);
@@ -51,21 +52,36 @@ export const V2_STEP_IDS = Object.freeze([
   'wif-external',
 ]);
 
+/** All 8 v3 enterprise workbench StepIds. @type {readonly StepId[]} */
+export const V3_STEP_IDS = Object.freeze([
+  'kms-ekm-key',
+  'hashicorp-vault',
+  'byo-idp-federation',
+  'provisioned-throughput',
+  'memory-sessions',
+  'sandbox-env',
+  'rag-grounding',
+  'byo-siem-export',
+]);
+
 /** @param {SourceId} id */
 function urlOf(id) {
-  const fact = FACTS[id];
-  if (!fact) throw new Error(`Unknown fact id: ${id}`);
-  return fact.url;
+  const source = SOURCES[id];
+  if (!source) throw new Error(`Unknown source id: ${id}`);
+  return source.kind === 'doc' ? source.url : '';
 }
 
 /**
- * True when the agent has to be set up to send its records (rules W-TEL-2 and W-TEL-3):
- * activity records are in the plan and the agent is not an ADK agent on Agent Runtime.
+ * True when the agent has to be set up to send its records (rules W-TEL-2 and W-TEL-3),
+ * suppressed on non-Runtime hosts where `otlp-telemetry` already carries the setup.
  * @param {Plan} plan
  */
 export function telemetryNeedsSetup(plan) {
   const { framework, host } = plan.inputs;
-  return has(plan, 'telemetry') && !(framework === 'adk' && host === 'runtime');
+  const otlpActive =
+    pillarActive(plan, 'eval') &&
+    (pillarOpt(plan, 'eval') === 'eval-otlp-genai' || pillarOpt(plan, 'eval') === 'eval-byo-siem');
+  return has(plan, 'telemetry') && !(framework === 'adk' && host === 'runtime') && !(host !== 'runtime' && otlpActive);
 }
 
 /* ------------------------------------------------------------------ catalogue */
@@ -131,7 +147,7 @@ export const CATALOGUE = Object.freeze([
     parts: ['gatewayOut'],
     pillars: ['gateway'],
     title: () => 'Prepare the private network link',
-    when: (plan) => plan.network.needed,
+    when: (plan) => plan.network.needed && has(plan, 'gatewayOut'),
     scope: 'project',
     after: ['apis', 'roles'],
     why: 'The link has to exist when the egress gateway is created.',
@@ -197,7 +213,7 @@ export const CATALOGUE = Object.freeze([
   {
     id: 'auth-provider',
     parts: ['auth'],
-    pillars: ['identity', 'tools'],
+    pillars: ['secrets', 'tools'],
     title: () => 'Put outside keys and sign-ins in the vault',
     when: (plan) => has(plan, 'auth'),
     scope: 'project',
@@ -207,18 +223,49 @@ export const CATALOGUE = Object.freeze([
     fixedAtCreate: false,
   },
   {
+    id: 'kms-ekm-key',
+    parts: [],
+    pillars: ['secrets'],
+    title: (plan) =>
+      plan.inputs.encryption === 'ekm'
+        ? 'Create Cloud External Key Manager (EKM) key'
+        : 'Create Cloud KMS Customer-Managed Encryption Key (CMEK)',
+    when: (plan) => plan.inputs.encryption !== 'google-managed',
+    scope: 'project',
+    after: ['apis'],
+    why: 'Cloud Key Management Service (KMS) customer-managed and external keys are set before creating Secret Manager, Memory Bank, or Agent Runtime resources.',
+    sources: ['kms-overview', 'kms-sla', 'kms-ekm-partners', 'kms-ekm-services', 'rt-cmek-at-create', 'mem-region-encryption-fixed'],
+    fixedAtCreate: true,
+  },
+  {
     id: 'secret-manager',
     parts: [],
-    pillars: ['identity', 'tools'],
+    pillars: ['secrets', 'tools'],
     title: () => 'Store outside keys in Secret Manager',
     when: (plan) =>
-      plan.inputs.creds !== 'none' &&
-      !has(plan, 'auth') &&
-      (pillarActive(plan, 'identity') || pillarActive(plan, 'tools')),
+      plan.inputs.secretsStack !== 'hashicorp-vault' &&
+      pillarActive(plan, 'secrets') &&
+      ((!has(plan, 'auth') &&
+        plan.inputs.creds !== 'none' &&
+        (pillarOpt(plan, 'secrets') === 'sec-secret-manager-regional' ||
+          pillarOpt(plan, 'secrets') === 'sec-secret-manager-global')) ||
+        (has(plan, 'auth') && (plan.inputs.modelMode === 'external-llm' || plan.inputs.encryption === 'ekm'))),
     scope: 'project',
-    after: ['apis', 'roles'],
+    after: ['apis', 'roles', 'kms-ekm-key'],
     why: 'Holds API keys and credentials in Secret Manager when Auth Manager is not used.',
     sources: ['alt-sec-secret-manager', 'ha-secret-sla'],
+    fixedAtCreate: false,
+  },
+  {
+    id: 'hashicorp-vault',
+    parts: [],
+    pillars: ['secrets'],
+    title: () => 'Configure HashiCorp Vault (HCV) external integration',
+    when: (plan) => plan.inputs.secretsStack === 'hashicorp-vault' || pillarOpt(plan, 'secrets') === 'sec-hashicorp-vault',
+    scope: 'project',
+    after: ['apis', 'network', 'gateway-out'],
+    why: 'Integrates external HashiCorp Vault secret retrieval using workload IAM authentication and egress gateway allowlisting.',
+    sources: ['c-byo-hcv', 'gw-egress-default-deny', 'kms-ekm-partners'],
     fixedAtCreate: false,
   },
   {
@@ -231,6 +278,107 @@ export const CATALOGUE = Object.freeze([
     after: ['apis'],
     why: 'Lets workloads outside Google Cloud exchange federated tokens without service account keys.',
     sources: ['alt-id-wif-external'],
+    fixedAtCreate: false,
+  },
+  {
+    id: 'byo-idp-federation',
+    parts: [],
+    pillars: ['identity'],
+    title: () => 'Configure external identity provider (IdP) federation',
+    when: (plan) => plan.inputs.idpStack === 'byo-idp',
+    scope: 'project',
+    after: ['apis'],
+    why: 'Separates human Single Sign-On (SSO) via Workforce Identity Federation from automated workload authentication via Workload Identity Federation.',
+    sources: ['byo-idp-workforce', 'byo-idp-workforce-vs-workload', 'alt-id-wif-external'],
+    fixedAtCreate: false,
+  },
+  {
+    id: 'provisioned-throughput',
+    parts: [],
+    pillars: ['model'],
+    title: (plan) =>
+      plan.inputs.modelMode === 'model-garden-3p'
+        ? 'Enable Model Garden partner Model as a Service (MaaS)'
+        : 'Reserve Gemini Provisioned Throughput (PT) capacity',
+    when: (plan) => plan.inputs.modelMode === 'gemini-pt' || plan.inputs.modelMode === 'model-garden-3p',
+    scope: 'project',
+    after: ['apis'],
+    why: 'Reserves fixed-term model throughput or enables per-project Google Cloud Marketplace entitlements and organization model policies.',
+    sources: ['mod-pt-overview', 'mod-pt-multiregion', 'mod-claude-maas', 'mod-claude-entitlement', 'mod-garden-org-policy'],
+    fixedAtCreate: false,
+  },
+  {
+    id: 'memory-sessions',
+    parts: [],
+    pillars: ['memory'],
+    title: (plan) => {
+      switch (pillarOpt(plan, 'memory')) {
+        case 'mem-external-spanner':
+          return 'Provision multi-region Cloud Spanner or Firestore state store';
+        case 'mem-memory-bank':
+          return 'Configure Agent Engine Sessions and Memory Bank';
+        default:
+          return 'Configure Agent Engine Sessions';
+      }
+    },
+    when: (plan) => pillarActive(plan, 'memory') && pillarOpt(plan, 'memory') !== 'mem-stateless' && plan.inputs.memoryMode !== 'stateless',
+    scope: 'agent',
+    after: ['apis', 'kms-ekm-key'],
+    why: 'Creates persistent conversation Sessions and long-term Memory Bank services or external multi-region durable state.',
+    sources: [
+      'ses-cmd-create-instance',
+      'ses-cmd-session-service',
+      'mem-cmd-create',
+      'mem-cmd-memory-service',
+      'c-rt-no-dr-docs',
+      'ha-spanner-sla',
+      'ha-firestore-sla',
+    ],
+    fixedAtCreate: true,
+  },
+  {
+    id: 'sandbox-env',
+    parts: [],
+    pillars: ['tools'],
+    title: (plan) =>
+      plan.inputs.privateDest || plan.inputs.vpcsc
+        ? 'Configure Agent Engine Sandbox with Private Service Connect egress'
+        : 'Configure Agent Engine Sandbox execution environment',
+    when: (plan) => plan.inputs.sandbox,
+    scope: 'agent',
+    after: ['apis', 'network'],
+    why: 'Isolates code execution or browser automation from the parent agent identity and controls outbound egress.',
+    sources: [
+      'sb-ga',
+      'sb-shell-computer-ga',
+      'sb-no-inherited-identity',
+      'sb-internet-needs-nat',
+      'sb-cmd-code-create',
+      'sb-cmd-shell-create',
+    ],
+    fixedAtCreate: false,
+  },
+  {
+    id: 'rag-grounding',
+    parts: [],
+    pillars: ['tools'],
+    title: (plan) => {
+      switch (plan.inputs.ragMode) {
+        case 'rag-engine':
+          return 'Create Vertex AI RAG Engine corpus and connect SDK';
+        case 'google-search':
+          return 'Enable Grounding with Google Search';
+        case 'byo-vector':
+          return 'Configure BYO vector database indexes (AlloyDB / Cloud SQL / Spanner)';
+        default:
+          return 'Connect Agent Search (Vertex AI Search) data stores';
+      }
+    },
+    when: (plan) => pillarActive(plan, 'tools') && plan.inputs.ragMode !== 'none',
+    scope: 'agent',
+    after: ['apis', 'roles', 'kms-ekm-key'],
+    why: 'Connects the agent to private enterprise documents, live web search, or customer vector indexes for Retrieval-Augmented Generation (RAG).',
+    sources: ['rag-overview', 'rag-search-rename', 'mem-vs-rag'],
     fixedAtCreate: false,
   },
   {
@@ -257,7 +405,7 @@ export const CATALOGUE = Object.freeze([
     scope: 'project',
     after: ['apis', 'roles'],
     why: 'Provides a global entry point, DDoS protection, and cross-region failover.',
-    sources: ['ha-alb-serverless-neg', 'alt-gw-cloud-armor', 'ha-lb-sla', 'ha-armor-sla'],
+    sources: ['alt-gw-cloud-armor', 'ha-lb-sla', 'ha-armor-sla'],
     fixedAtCreate: false,
   },
   {
@@ -287,7 +435,7 @@ export const CATALOGUE = Object.freeze([
   {
     id: 'telemetry',
     parts: ['telemetry'],
-    pillars: ['observe'],
+    pillars: ['eval'],
     title: () => 'Set the agent up to send records',
     when: telemetryNeedsSetup,
     scope: 'agent',
@@ -299,15 +447,27 @@ export const CATALOGUE = Object.freeze([
   {
     id: 'otlp-telemetry',
     parts: [],
-    pillars: ['observe'],
+    pillars: ['eval'],
     title: () => 'Send OpenTelemetry traces to the Telemetry API',
     when: (plan) =>
-      pillarActive(plan, 'observe') &&
-      (pillarOpt(plan, 'observe') === 'obs-otlp-eval' || pillarOpt(plan, 'observe') === 'obs-self-otel'),
+      pillarActive(plan, 'eval') &&
+      (pillarOpt(plan, 'eval') === 'eval-otlp-genai' || pillarOpt(plan, 'eval') === 'eval-byo-siem'),
     scope: 'agent',
     after: ['apis', 'telemetry'],
     why: 'Captures agent spans, prompts, and correlated logs for non-ADK frameworks or non-Runtime hosts.',
     sources: ['alt-obs-otlp-endpoint', 'alt-obs-otlp-url'],
+    fixedAtCreate: false,
+  },
+  {
+    id: 'byo-siem-export',
+    parts: [],
+    pillars: ['eval'],
+    title: () => 'Configure Security Information and Event Management (SIEM) log export',
+    when: (plan) => pillarActive(plan, 'eval') && (plan.inputs.siemStack === 'byo-siem' || pillarOpt(plan, 'eval') === 'eval-byo-siem'),
+    scope: 'project',
+    after: ['apis', 'telemetry', 'otlp-telemetry'],
+    why: 'Routes Cloud Logging sinks through Pub/Sub and Dataflow to Splunk or Datadog while keeping OpenTelemetry (OTel) instrumentation vendor-neutral.',
+    sources: ['byo-siem-log-router', 'byo-siem-splunk', 'byo-siem-datadog', 'byo-obs-otel-collector', 'eval-cmd-alert-policy'],
     fixedAtCreate: false,
   },
   {
@@ -317,8 +477,8 @@ export const CATALOGUE = Object.freeze([
     title: deployTitle,
     when: (plan) => plan.inputs.host !== 'cloudrun',
     scope: 'agent',
-    after: ['gateway-out', 'gateway-in', 'agent-roles', 'telemetry', 'otlp-telemetry', 'auth-provider', 'secret-manager', 'gke-ha-ingress', 'wif-external'],
-    why: 'Identity and doors are set in this call.',
+    after: ['gateway-out', 'gateway-in', 'agent-roles', 'telemetry', 'otlp-telemetry', 'auth-provider', 'secret-manager', 'kms-ekm-key', 'byo-idp-federation', 'gke-ha-ingress', 'wif-external'],
+    why: 'Identity and gateways are set in this call.',
     sources: ['gw-cmd-deploy-identity'],
     fixedAtCreate: true,
   },
@@ -329,7 +489,7 @@ export const CATALOGUE = Object.freeze([
     title: (plan) => (plan.multiRegionActive ? 'Deploy multi-region Cloud Run service' : 'Deploy Cloud Run service'),
     when: (plan) => plan.inputs.host === 'cloudrun',
     scope: 'agent',
-    after: ['apis', 'roles', 'secret-manager', 'alb-armor-ingress', 'swp-egress'],
+    after: ['apis', 'roles', 'secret-manager', 'kms-ekm-key', 'alb-armor-ingress', 'swp-egress'],
     why: 'Deploys the agent container with a dedicated service identity and multi-region failover when needed.',
     sources: ['alt-id-run-service-identity', 'ha-run-sla'],
     fixedAtCreate: false,
@@ -337,7 +497,7 @@ export const CATALOGUE = Object.freeze([
   {
     id: 'register',
     parts: ['registry'],
-    pillars: ['catalog', 'tools'],
+    pillars: ['tools'],
     title: registerTitle,
     when: (plan) => has(plan, 'registry') && plan.destinationCount > 0,
     scope: 'project',
@@ -349,7 +509,7 @@ export const CATALOGUE = Object.freeze([
   {
     id: 'auth-binding',
     parts: ['auth'],
-    pillars: ['identity', 'tools'],
+    pillars: ['secrets', 'tools'],
     title: () => 'Let the agent use the vault entries',
     when: (plan) => has(plan, 'auth'),
     scope: 'agent',
@@ -449,9 +609,9 @@ export const CATALOGUE = Object.freeze([
   {
     id: 'genai-eval',
     parts: [],
-    pillars: ['observe'],
+    pillars: ['eval'],
     title: () => 'Evaluate agent traces with Vertex AI Gen AI evaluation',
-    when: (plan) => pillarActive(plan, 'observe'),
+    when: (plan) => pillarActive(plan, 'eval') && plan.inputs.evalMode !== 'manual',
     scope: 'agent',
     after: ['deploy', 'cloudrun-deploy', 'otlp-telemetry'],
     why: 'Runs simulated conversations and scores multi-turn task success and tool use.',
@@ -461,7 +621,7 @@ export const CATALOGUE = Object.freeze([
   {
     id: 'verify',
     parts: [],
-    pillars: ['observe'],
+    pillars: ['eval'],
     title: () => 'Check that it works',
     when: () => true,
     scope: 'agent',
@@ -484,7 +644,7 @@ export const CATALOGUE = Object.freeze([
   },
 ]);
 
-/** All 30 StepIds in catalogue order. @type {readonly StepId[]} */
+/** All 38 StepIds in catalogue order. @type {readonly StepId[]} */
 export const STEP_IDS = Object.freeze(CATALOGUE.map((entry) => entry.id));
 
 /**
@@ -1006,6 +1166,106 @@ eval_result = client.evals.evaluate(
     metrics=[ "MULTI_TURN_TASK_SUCCESS", "MULTI_TURN_TOOL_USE_QUALITY" ]
 )
 `);
+t('eval.alert', 'byo-siem-export', 'gcloud', ['eval-cmd-alert-policy'], raw`
+# Optional: create a Cloud Monitoring quality alert alongside SIEM log export.
+gcloud monitoring policies create --policy-from-file="policy.yaml"
+`);
+
+// --- v3 enterprise workbench templates (memory-sessions, sandbox-env)
+t('ses.create-instance', 'memory-sessions', 'python', ['ses-cmd-create-instance'], raw`
+# Create an empty Agent Runtime instance to host Sessions (no agent code deployment needed).
+remote_agent = client.runtimes.create(
+    config={
+        "display_name": "My Session Store",
+    }
+)
+`);
+t('ses.session-service', 'memory-sessions', 'python', ['ses-cmd-session-service'], raw`
+# Connect your ADK Runner to Agent Platform Sessions.
+session_service = VertexAiSessionService(
+    project="PROJECT_ID",
+    location="LOCATION",
+    agent_engine_id="AGENT_ENGINE_ID"
+)
+`);
+t('mem.create', 'memory-sessions', 'python', ['mem-cmd-create'], raw`
+# Create a standalone Memory Bank instance with default settings.
+memory_bank = client.memory_banks.create(
+    config={
+        "display_name": "My Memory Bank",
+    }
+)
+`);
+t('mem.memory-service', 'memory-sessions', 'python', ['mem-cmd-memory-service'], raw`
+# Connect your agent to a Memory Bank instance.
+memory_service = VertexAiMemoryBankService(
+    project="PROJECT_ID",
+    location="LOCATION",
+    agent_engine_id="MEMORY_BANK_ID",
+)
+`);
+t('sb.code-create', 'sandbox-env', 'python', ['sb-cmd-code-create'], raw`
+# Code Execution sandbox config spec (attach to an Agent Runtime instance):
+spec={"code_execution_environment": {}},
+`);
+t('sb.shell-create', 'sandbox-env', 'python', ['sb-cmd-shell-create'], raw`
+# Shell sandbox config spec (GA; attach to an Agent Runtime instance):
+spec={"shell_environment": {}},
+`);
+t('sb.subnet', 'sandbox-env', 'gcloud', ['sb-cmd-subnet'], raw`
+gcloud compute networks subnets create sandbox-psc-subnet \
+    --network=YOUR_VPC \
+    --range=10.0.0.0/28 \
+    --region=REGION
+`);
+t('sb.network-attachment', 'sandbox-env', 'gcloud', ['sb-cmd-network-attachment'], raw`
+gcloud compute networks network-attachments create sandbox-egress-na \
+    --region=REGION \
+    --connection-preference=ACCEPT_AUTOMATIC \
+    --subnets=sandbox-psc-subnet
+`);
+t('sb.router', 'sandbox-env', 'gcloud', ['sb-cmd-router'], raw`
+gcloud compute routers create sandbox-egress-router \
+    --network=YOUR_VPC --region=REGION
+`);
+t('sb.nat', 'sandbox-env', 'gcloud', ['sb-cmd-nat'], raw`
+gcloud compute routers nats create sandbox-egress-nat \
+    --router=sandbox-egress-router --region=REGION \
+    --nat-external-ip-pool=sandbox-egress-ip \
+    --nat-custom-subnet-ip-ranges=sandbox-psc-subnet
+`);
+t('sb.firewall-allow', 'sandbox-env', 'gcloud', ['sb-cmd-firewall-allow'], raw`
+gcloud compute network-firewall-policies rules create 1000 \
+    --firewall-policy=sandbox-egress-policy --global-firewall-policy \
+    --direction=EGRESS --action=allow --layer4-configs=tcp:443 \
+    --dest-fqdns=api.partner.example.com
+`);
+t('sb.firewall-deny', 'sandbox-env', 'gcloud', ['sb-cmd-firewall-deny'], raw`
+gcloud compute network-firewall-policies rules create 65000 \
+    --firewall-policy=sandbox-egress-policy --global-firewall-policy \
+    --direction=EGRESS --action=deny --layer4-configs=all \
+    --dest-ip-ranges=0.0.0.0/0
+`);
+t('sb.egress-config', 'sandbox-env', 'python', ['sb-cmd-egress-config'], raw`
+# Template config field bridging sandbox egress into your VPC network attachment:
+"network_attachment": "projects/PROJECT_ID/regions/REGION/networkAttachments/sandbox-egress-na",
+`);
+
+// --- rag-grounding
+t('rag.sdk-connect', 'rag-grounding', 'python', ['rag-sdk-connect'], raw`
+# Connect Gemini or your agent to a Vertex AI RAG Engine corpus (roles/aiplatform.user).
+rag_retrieval_tool = genai_types.Tool(
+    retrieval=genai_types.Retrieval(
+        vertex_rag_store=genai_types.VertexRagStore(
+            rag_resources=[
+                genai_types.VertexRagStoreRagResource(
+                    rag_corpus=rag_corpus.name,
+                )
+            ],
+        )
+    )
+)
+`);
 
 // --- register
 t('register.mcp', 'register', 'gcloud', ['reg-cmd-register-mcp'], raw`
@@ -1334,13 +1594,21 @@ export const NOTES = Object.freeze({
     text: 'For your own code, the deploy page gives the same call with source files or a container image in place of the agent object.',
     sources: ['rt-cmd-create-source', 'rt-cmd-create-container'],
   },
-  'deploy.cloudrun-flags': {
-    text: 'Add these flags to the deploy command: --identity-type=agent-identity for its own identity, --functional-type=agent to list it.',
-    sources: ['id-cmd-cloud-run-flags', 'reg-cmd-cloud-run-agent-flag'],
+  'deploy.cloudrun-identity': {
+    text: 'Add this flag to the deploy command for its own identity: --identity-type=agent-identity.',
+    sources: ['id-cmd-cloud-run-flags'],
   },
-  'deploy.gke-lines': {
-    text: 'Add this annotation to the pod template for its own identity: iam.gke.io/spiffe-identity-type: agent-identity. Add this label to list it: registry.gke.io/functional-type: "AGENT".',
-    sources: ['id-cmd-gke-annotation', 'reg-cmd-gke-agent-label'],
+  'deploy.cloudrun-registry': {
+    text: 'Add this flag to the deploy command to list it in Agent Registry: --functional-type=agent.',
+    sources: ['reg-cmd-cloud-run-agent-flag'],
+  },
+  'deploy.gke-identity': {
+    text: 'Add this annotation to the pod template for its own identity: iam.gke.io/spiffe-identity-type: agent-identity.',
+    sources: ['id-cmd-gke-annotation'],
+  },
+  'deploy.gke-registry': {
+    text: 'Add this label to the pod template to list it in Agent Registry: registry.gke.io/functional-type: "AGENT".',
+    sources: ['reg-cmd-gke-agent-label'],
   },
   'publish.share': {
     text: 'To let people use the agent in the Gemini Enterprise web app, share it with them. The page links to the steps.',
@@ -1377,6 +1645,10 @@ export const NOTES = Object.freeze({
   'v2.alb-armor-ingress': {
     text: 'The documentation gives no single command for this step. Configure a global external Application Load Balancer with serverless Network Endpoint Group (NEG) backends (at least 99.99% SLA) and Google Cloud Armor (at least 99.99% globally-scoped SLA) for ingress.',
     sources: ['ha-alb-serverless-neg', 'alt-gw-cloud-armor', 'ha-lb-sla', 'ha-armor-sla'],
+  },
+  'v2.alb-armor-ingress-gke': {
+    text: 'The documentation gives no single command for this step. Configure GKE Ingress or GKE Gateway backed by regional GKE clusters with a global external Application Load Balancer (at least 99.99% SLA) and Google Cloud Armor (at least 99.99% globally-scoped SLA) instead of Cloud Run serverless Network Endpoint Groups.',
+    sources: ['ha-gke-regional-ha', 'alt-gw-cloud-armor', 'ha-lb-sla', 'ha-armor-sla'],
   },
   'v2.alb-failover': {
     text: 'Configure Cloud Run service health with Serverless NEGs for automated cross-region failover and failback.',
@@ -1445,6 +1717,58 @@ export const NOTES = Object.freeze({
   'grant-data.other': {
     text: 'Grant least-privilege IAM data roles to the federated Workload Identity Federation principal (or cross-cloud Agent Identity principal) so the external workload receives no static service account key.',
     sources: ['alt-id-wif-external', 'id-cross-cloud', 'id-least-access'],
+  },
+  'v3.kms-cmek': {
+    text: 'Create a Cloud KMS Customer-Managed Encryption Key (CMEK; >=99.99% SLA for service-account operations) before creating Agent Runtime, Memory Bank, or Secret Manager resources, because encryption_spec and Memory Bank encryption settings cannot change after creation.',
+    sources: ['kms-overview', 'kms-sla', 'rt-cmek-at-create', 'mem-region-encryption-fixed'],
+  },
+  'v3.kms-ekm': {
+    text: 'Create a Cloud External Key Manager (EKM) key through a supported partner (Fortanix, Futurex, or Thales; HashiCorp Vault is not a Cloud EKM partner). Only listed CMEK services (including Agent Registry, Cloud Logging, Cloud Run, Firestore, GKE, Pub/Sub, Secret Manager, Spanner, and Vertex AI) support EKM.',
+    sources: ['kms-ekm-partners', 'kms-ekm-services', 'kms-sla'],
+  },
+  'v3.hashicorp-vault': {
+    text: 'Customer BYO blueprint (not in Google Cloud docs): Google Cloud documentation lists no native HashiCorp Vault integration for Agent Runtime or Auth Manager, and HashiCorp Vault is not a Cloud EKM partner. Authenticate workloads with SPIFFE/OIDC JWT auth matching the agent sub claim, Google Cloud IAM, or Workload Identity Federation, or inject secrets via sidecar, and allowlist the Vault endpoint in the egress gateway.',
+    sources: ['gw-egress-default-deny', 'kms-ekm-partners', 'id-oidc-external', 'c-byo-hcv'],
+  },
+  'v3.byo-idp': {
+    text: 'Configure Okta, Microsoft Entra ID, or OIDC/SAML 2.0 federation: use Workforce Identity Federation for human user sign-on (capacity-modeled at 1,000 requests/min/org via sts.googleapis.com/workforce_requests) and Workload Identity Federation for automated non-Google Cloud workloads while keeping Agent Identity on Agent Runtime.',
+    sources: ['byo-idp-workforce', 'byo-idp-workforce-vs-workload', 'alt-id-wif-external'],
+  },
+  'v3.pt-gemini': {
+    text: 'Reserve a fixed-term Gemini Provisioned Throughput subscription for predictable production capacity; deploy a single us or eu multi-region commitment when covering multiple regions inside one jurisdiction.',
+    sources: ['mod-pt-overview', 'mod-pt-multiregion'],
+  },
+  'v3.pt-garden-3p': {
+    text: 'Enable project-specific Google Cloud Marketplace entitlements for serverless Model Garden partner APIs (such as Anthropic Claude), and optionally set a Model Garden organization policy to allow vetted models and deny all others.',
+    sources: ['mod-claude-maas', 'mod-claude-entitlement', 'mod-garden-org-policy'],
+  },
+  'v3.memory-external-dr': {
+    text: 'Customer-engineered DR state guidance: Agent Runtime, Sessions, and Memory Bank have no documented cross-region backup, restore, or active-active failover APIs. Provision a multi-regional Cloud Spanner (>=99.999% SLA) or Firestore Multi-Region (>=99.999% SLA) store for Tier 1 durable session continuity.',
+    sources: ['ha-spanner-sla', 'ha-firestore-sla', 'c-rt-no-dr-docs'],
+  },
+  'v3.sandbox-note': {
+    text: 'Computer Use and Shell sandboxes are GA; custom-container sandboxes are also supported. Sandboxes do not inherit parent agent identity credentials, emit no audit logs for inner container processes, and need Private Service Connect interface plus Cloud NAT and Cloud NGFW or Secure Web Proxy for domain allowlisting.',
+    sources: ['sb-ga', 'sb-shell-computer-ga', 'sb-no-inherited-identity', 'sb-internet-needs-nat', 'sb-no-inside-audit'],
+  },
+  'v3.byo-siem': {
+    text: 'Configure an aggregated Cloud Logging Log Router sink to Pub/Sub and stream logs via Dataflow to Splunk HEC or the Datadog Logs API. Send OpenTelemetry (OTLP) from a vendor-neutral OpenTelemetry Collector so traces reach Cloud Trace (for Vertex AI Agent Evaluation) alongside third-party APM backends.',
+    sources: ['byo-siem-log-router', 'byo-siem-splunk', 'byo-siem-datadog', 'byo-obs-otel-collector', 'eval-online-needs-trace'],
+  },
+  'v3.rag-engine': {
+    text: 'Vertex AI Retrieval-Augmented Generation (RAG) Engine defaults to RagManagedDb (Google-managed Spanner using standard Spanner billing, k-nearest neighbor (KNN) below 10,000 files and approximate nearest neighbor (ANN) above 10,000 files). New projects need allowlisting in us-central1, us-east1, us-east4, and europe-west1; Data Residency and Access Transparency (AXT) are not supported, and Cloud Key Management Service (KMS) Customer-Managed Encryption Keys (CMEK) lock at corpus creation on RagManagedDb only.',
+    sources: ['rag-overview', 'rag-regions-allowlist', 'rag-security-controls', 'rag-cmek-limitations', 'rag-vector-db-choices', 'rag-manageddb-spanner'],
+  },
+  'v3.rag-vertex-search': {
+    text: 'The documentation gives no single CLI command for end-to-end setup. Grant roles/discoveryengine.viewer for Grounding with Agent Search (formerly Vertex AI Search; up to 10 data sources, 99.9% Service Level Agreement (SLA)) in global, us, or eu locations with Customer-Managed Encryption Keys (CMEK) and VPC Service Controls, and enable Preview workforce identity Access Control Lists (ACLs) to filter user-visible documents.',
+    sources: ['rag-search-rename', 'rag-search-grounding', 'rag-search-acl', 'rag-search-locations', 'rag-search-cmek', 'rag-search-vpcsc', 'rag-search-sla'],
+  },
+  'v3.rag-google-search': {
+    text: 'The documentation gives no single CLI command for this step. Enable the Grounding with Google Search tool on Gemini requests for live public web knowledge; it covers public Internet pages only, so use Agent Search, Retrieval-Augmented Generation (RAG) Engine, or a database vector store for private enterprise data.',
+    sources: ['rag-search-google-grounding', 'rag-search-grounding'],
+  },
+  'v3.rag-byo-vector': {
+    text: 'The documentation gives no single CLI command for this step. Use AlloyDB ScaNN (lower index build time, smaller memory, and higher throughput than graph indexes) with pgvector, Cloud SQL pgvector (0.8.5 on PostgreSQL 13+), or Cloud Spanner Enterprise/Enterprise Plus exact k-nearest neighbor (KNN) and approximate nearest neighbor (ANN) vector indexes when Retrieval-Augmented Generation (RAG) joins operational SQL tables.',
+    sources: ['rag-byo-alloydb-pgvector', 'rag-byo-alloydb-scann', 'rag-byo-cloudsql-pgvector', 'rag-byo-spanner-vector'],
   },
 });
 
@@ -1516,7 +1840,9 @@ export const PLACEHOLDERS = Object.freeze({
   RESOURCE_ID: u('RESOURCE_ID'),
   ENGINE_ID: u('RESOURCE_ID'),
   AGENT_ENGINE_ID: u('RESOURCE_ID'),
+  MEMORY_BANK_ID: u('MEMORY_BANK_ID'),
   REASONING_ENGINE_ID: u('RESOURCE_ID'),
+  YOUR_VPC: u('YOUR_VPC'),
   RESOURCE_TYPE: u('RESOURCE_TYPE'),
   ROLE_NAME: u('ROLE_NAME'),
   NETWORK_ATTACHMENT_NAME: u('NETWORK_ATTACHMENT_NAME'),
@@ -1766,7 +2092,8 @@ const DOOR_NAMES = Object.freeze({
 
 /** @param {Plan} plan @returns {Spec[]} */
 function deploySpecs(plan) {
-  const { framework, cmek } = plan.inputs;
+  const { framework, encryption } = plan.inputs;
+  const cmek = encryption !== 'google-managed';
   const out = has(plan, 'gatewayOut');
   const into = has(plan, 'gatewayIn');
   const records = has(plan, 'telemetry') && framework === 'adk';
@@ -1795,8 +2122,8 @@ function deploySpecs(plan) {
 
 /** @param {Plan} plan @returns {Spec[]} */
 function registerSpecs(plan) {
-  const { mcpServers, otherAgents, apis, model } = plan.inputs;
-  const outsideModel = model === 'external';
+  const { mcpServers, otherAgents, apis, modelMode } = plan.inputs;
+  const outsideModel = modelMode === 'external-llm';
   /** @type {Spec[]} */
   const specs = [];
   if (mcpServers > 0) {
@@ -1895,14 +2222,16 @@ function v2Specs(id, plan) {
         });
       }
       if (has(plan, 'gatewayOut')) specs.push(cmd('deploy.cloudrun'));
-      else if (has(plan, 'identity') || has(plan, 'registry') || pillarOpt(plan, 'catalog') === 'cat-registry-manual') {
-        specs.push(note('deploy.cloudrun-flags'));
+      else {
+        if (has(plan, 'identity')) specs.push(note('deploy.cloudrun-identity'));
+        if (has(plan, 'registry')) specs.push(note('deploy.cloudrun-registry'));
       }
       if (!plan.multiRegionActive && !has(plan, 'gatewayOut')) specs.push(note('host.cloudrun'));
       return specs;
     }
     case 'alb-armor-ingress':
-      return plan.inputs.host === 'cloudrun' && plan.multiRegionActive
+      if (plan.inputs.host === 'gke') return [note('v2.alb-armor-ingress-gke')];
+      return plan.multiRegionActive
         ? [note('v2.alb-armor-ingress'), note('v2.alb-failover')]
         : [note('v2.alb-armor-ingress')];
     case 'swp-egress':
@@ -1932,12 +2261,72 @@ function v2Specs(id, plan) {
 }
 
 /**
+ * Specs for the 7 v3 enterprise workbench steps (work across all hosts).
+ * @param {StepId} id
+ * @param {Plan} plan
+ * @returns {Spec[]}
+ */
+function v3Specs(id, plan) {
+  switch (id) {
+    case 'kms-ekm-key':
+      return [note(plan.inputs.encryption === 'ekm' ? 'v3.kms-ekm' : 'v3.kms-cmek')];
+    case 'hashicorp-vault':
+      return [note('v3.hashicorp-vault')];
+    case 'byo-idp-federation':
+      return [note('v3.byo-idp')];
+    case 'provisioned-throughput':
+      return [note(plan.inputs.modelMode === 'model-garden-3p' ? 'v3.pt-garden-3p' : 'v3.pt-gemini')];
+    case 'memory-sessions': {
+      const memOpt = pillarOpt(plan, 'memory');
+      if (memOpt === 'mem-external-spanner') return [note('v3.memory-external-dr')];
+      if (memOpt === 'mem-memory-bank') {
+        return [cmd('ses.create-instance'), cmd('ses.session-service'), cmd('mem.create'), cmd('mem.memory-service')];
+      }
+      return [cmd('ses.create-instance'), cmd('ses.session-service')];
+    }
+    case 'sandbox-env': {
+      /** @type {Spec[]} */
+      const specs = [cmd('sb.code-create'), cmd('sb.shell-create')];
+      if (plan.inputs.privateDest || plan.inputs.vpcsc) {
+        specs.push(
+          cmd('sb.subnet'),
+          cmd('sb.network-attachment'),
+          cmd('sb.router'),
+          cmd('sb.nat'),
+          cmd('sb.firewall-allow'),
+          cmd('sb.firewall-deny'),
+          cmd('sb.egress-config'),
+        );
+      }
+      specs.push(note('v3.sandbox-note'));
+      return specs;
+    }
+    case 'rag-grounding':
+      switch (plan.inputs.ragMode) {
+        case 'rag-engine':
+          return [cmd('rag.sdk-connect'), note('v3.rag-engine')];
+        case 'google-search':
+          return [note('v3.rag-google-search')];
+        case 'byo-vector':
+          return [note('v3.rag-byo-vector')];
+        default:
+          return [note('v3.rag-vertex-search')];
+      }
+    case 'byo-siem-export':
+      return [note('v3.byo-siem'), cmd('eval.alert')];
+    default:
+      throw new Error(`Unexpected v3 step id: ${id}`);
+  }
+}
+
+/**
  * The commands of a step for an agent on Agent Runtime.
  * @param {StepId} id
  * @param {Plan} plan
  * @returns {Spec[]}
  */
 function runtimeSpecs(id, plan) {
+  if (V3_STEP_IDS.includes(id)) return v3Specs(id, plan);
   if (V2_STEP_IDS.includes(id)) return v2Specs(id, plan);
   switch (id) {
     case 'apis':
@@ -2003,17 +2392,24 @@ function runtimeSpecs(id, plan) {
  * @returns {Spec[]}
  */
 function otherHostSpecs(id, plan) {
+  if (V3_STEP_IDS.includes(id)) return v3Specs(id, plan);
   if (V2_STEP_IDS.includes(id)) return v2Specs(id, plan);
   const { host } = plan.inputs;
   const door = has(plan, 'gatewayOut') || has(plan, 'gatewayIn');
-  const wantsLines = has(plan, 'identity') || has(plan, 'registry') || pillarOpt(plan, 'catalog') === 'cat-registry-manual';
   const directArmor = pillarActive(plan, 'guardrails') && pillarOpt(plan, 'guardrails') === 'guard-direct-armor';
   if (id === 'apis') {
     const specs = [host === 'gke' && door ? cmd('apis.gke') : note(`host.${host}`)];
     if (directArmor) specs.push(cmd('apis.armor'));
     return specs;
   }
-  if (host === 'gke' && id === 'deploy' && wantsLines) return [note('deploy.gke-lines'), note(`host.${host}`)];
+  if (host === 'gke' && id === 'deploy') {
+    /** @type {Spec[]} */
+    const specs = [];
+    if (has(plan, 'identity')) specs.push(note('deploy.gke-identity'));
+    if (has(plan, 'registry')) specs.push(note('deploy.gke-registry'));
+    specs.push(note(`host.${host}`));
+    return specs;
+  }
   if (id === 'grant-data') return [note(`grant-data.${host === 'cloudrun' || host === 'gke' ? host : 'other'}`)];
   if (id === 'register') return registerSpecs(plan);
   if (id === 'publish-ge') return publishSpecs(plan);
@@ -2033,7 +2429,7 @@ function buildCommand(spec, plan) {
   if (spec.note) {
     const entry = NOTES[spec.note];
     if (!entry) throw new Error(`Unknown note: ${spec.note}`);
-    const first = entry.sources[0];
+    const first = entry.sources.find((id) => SOURCES[id]?.kind === 'doc') ?? entry.sources[0];
     if (!first) throw new Error(`Note ${spec.note} lists no fact`);
     const text = substitute(entry.text.replace('{host}', hostShort(host)), 'none', literal, spec.local);
     return { tool: 'none', code: text, sources: [...entry.sources], url: urlOf(first) };

@@ -1,6 +1,6 @@
 // @ts-check
 /**
- * Shared by the test files: a seeded random sweep over every v2 input, the same on every run.
+ * Shared by the test files: a seeded random sweep over every v3 input, the same on every run.
  * Not a test file itself (node --test picks up *.test.js only).
  */
 import { DEFAULT_INPUTS, REGIONS } from '../js/fields.js';
@@ -11,6 +11,14 @@ const HOSTS = /** @type {const} */ (['runtime', 'cloudrun', 'gke', 'other']);
 const FRAMEWORKS = /** @type {const} */ (['adk', 'langgraph', 'langchain', 'crewai', 'llamaindex', 'ag2', 'custom']);
 const CRITICALITIES = /** @type {const} */ (['tier3', 'tier2', 'tier1']);
 const MULTI_REGIONS = /** @type {const} */ (['auto', 'single', 'multi']);
+const MODEL_MODES = /** @type {const} */ (['gemini-payg', 'gemini-pt', 'gemini-global', 'model-garden-3p', 'external-llm']);
+const MEMORY_MODES = /** @type {const} */ (['stateless', 'sessions', 'memory-bank', 'external-dr']);
+const RAG_MODES = /** @type {const} */ (['none', 'vertex-ai-search', 'rag-engine', 'google-search', 'byo-vector']);
+const EVAL_MODES = /** @type {const} */ (['manual', 'offline', 'online-offline']);
+const ENCRYPTIONS = /** @type {const} */ (['google-managed', 'cmek', 'ekm']);
+const SECRETS_STACKS = /** @type {const} */ (['gcp-native', 'hashicorp-vault']);
+const IDP_STACKS = /** @type {const} */ (['gcp-iam', 'byo-idp']);
+const SIEM_STACKS = /** @type {const} */ (['cloud-native', 'byo-siem']);
 
 /** A small seeded generator, so the random sweep is the same on every run. @param {number} seed */
 export function seeded(seed) {
@@ -34,31 +42,40 @@ export function randomInputs(rnd) {
     ...DEFAULT_INPUTS,
     criticality: pick(CRITICALITIES),
     multiRegion: pick(MULTI_REGIONS),
+    callers: pick(/** @type {const} */ (['app', 'ge', 'agents', 'jobs'])),
     framework: pick(FRAMEWORKS),
     host: pick(HOSTS),
     region: pick(REGIONS),
-    callers: pick(/** @type {const} */ (['app', 'ge', 'agents', 'jobs'])),
-    model: pick(/** @type {const} */ (['google', 'external'])),
+    modelMode: pick(MODEL_MODES),
+    memoryMode: pick(MEMORY_MODES),
+    ragMode: pick(RAG_MODES),
+    evalMode: pick(EVAL_MODES),
     mcpServers: small(),
     otherAgents: small(),
     apis: small(),
     googleData: rnd() < 0.5,
-    creds: pick(/** @type {const} */ (['none', 'own', 'user'])),
+    sandbox: rnd() < 0.35,
     privateDest: rnd() < 0.3,
-    sensitivity: pick(/** @type {const} */ (['public', 'internal', 'personal', 'regulated'])),
+    creds: pick(/** @type {const} */ (['none', 'own', 'user'])),
     actions: pick(/** @type {const} */ (['read', 'write'])),
+    sensitivity: pick(/** @type {const} */ (['public', 'internal', 'personal', 'regulated'])),
     untrusted: rnd() < 0.4,
+    vpcsc: rnd() < 0.2,
+    encryption: pick(ENCRYPTIONS),
+    hipaa: rnd() < 0.2,
+    dataResidency: rnd() < 0.25,
     enableGovernance: rnd() < 0.25,
     allowPreview: rnd() < 0.7,
-    vpcsc: rnd() < 0.2,
-    cmek: rnd() < 0.2,
-    hipaa: rnd() < 0.2,
+    secretsStack: pick(SECRETS_STACKS),
+    idpStack: pick(IDP_STACKS),
+    siemStack: pick(SIEM_STACKS),
     ov_identity: ov(),
+    ov_secrets: ov(),
     ov_gateway: ov(),
     ov_guardrails: ov(),
+    ov_memory: ov(),
     ov_tools: ov(),
-    ov_catalog: ov(),
-    ov_observe: ov(),
+    ov_eval: ov(),
     have: /** @type {const} */ (['gatewayIn', 'gatewayOut', 'armor', 'governance']).filter(() => rnd() < 0.2),
   };
 }

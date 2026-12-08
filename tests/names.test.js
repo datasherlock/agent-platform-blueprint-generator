@@ -22,9 +22,18 @@ function union(name) {
 /** @type {[string, string[], Record<string, unknown>][]} */
 const TABLES = [
   ['PILLAR_NAMES', union('PillarId'), names.PILLAR_NAMES],
+  ['COMPONENT_INFO', union('ComponentId'), names.COMPONENT_INFO],
   ['CRITICALITY_NAMES', union('Criticality'), names.CRITICALITY_NAMES],
   ['CRITICALITY_SHORT', union('Criticality'), names.CRITICALITY_SHORT],
   ['MULTI_REGION_NAMES', union('MultiRegionMode'), names.MULTI_REGION_NAMES],
+  ['MODEL_MODE_NAMES', union('ModelMode'), names.MODEL_MODE_NAMES],
+  ['MEMORY_MODE_NAMES', union('MemoryMode'), names.MEMORY_MODE_NAMES],
+  ['RAG_MODE_NAMES', union('RagMode'), names.RAG_MODE_NAMES],
+  ['EVAL_MODE_NAMES', union('EvalMode'), names.EVAL_MODE_NAMES],
+  ['ENCRYPTION_NAMES', union('EncryptionMode'), names.ENCRYPTION_NAMES],
+  ['SECRETS_STACK_NAMES', union('SecretsStack'), names.SECRETS_STACK_NAMES],
+  ['IDP_STACK_NAMES', union('IdpStack'), names.IDP_STACK_NAMES],
+  ['SIEM_STACK_NAMES', union('SiemStack'), names.SIEM_STACK_NAMES],
   ['VERDICT_WORDS', union('PillarVerdict'), names.VERDICT_WORDS],
   ['PILLAR_OVERRIDE_NAMES', union('PillarOverride'), names.PILLAR_OVERRIDE_NAMES],
   ['PART_NAMES', union('PartId'), names.PART_NAMES],
@@ -51,9 +60,9 @@ for (const [name, ids, table] of TABLES) {
   });
 }
 
-test('v2 pillar names, frameworks, and hosts match SPEC-v2', () => {
+test('v3 pillar names, frameworks, and hosts match SPEC-v3', () => {
   assert.equal(names.APP_NAME, 'Agent Control Plane Planner');
-  assert.deepEqual(PILLAR_IDS, ['deploy', 'identity', 'gateway', 'guardrails', 'tools', 'catalog', 'observe', 'resilience']);
+  assert.deepEqual(PILLAR_IDS, ['deploy', 'model', 'identity', 'secrets', 'gateway', 'guardrails', 'memory', 'tools', 'eval', 'resilience']);
   assert.equal(names.FRAMEWORK_NAMES.crewai, 'CrewAI');
   assert.equal(names.FRAMEWORK_NAMES.custom, 'custom code');
   assert.equal(names.hostLabel('cloudrun', true), 'Cloud Run (multi-region)');
@@ -62,56 +71,98 @@ test('v2 pillar names, frameworks, and hosts match SPEC-v2', () => {
   assert.equal(names.PLATFORM_NAME, 'Gemini Enterprise Agent Platform');
 });
 
-test('SVG_NODE_IDS and pillarOf/partOf/nodesOf agree', () => {
-  assert.equal(names.SVG_NODE_IDS.length, 14);
-  for (const pillar of PILLAR_IDS) assert.equal(names.pillarOf(pillar), pillar);
-  assert.equal(names.pillarOf('caller'), null);
-  assert.equal(names.pillarOf('dest:model'), null);
+test('COMPONENT_IDS, COMPONENT_INFO, pillarOfComponent, and nodesOf agree', () => {
+  assert.equal(names.COMPONENT_IDS.length, 33);
+  for (const pillar of PILLAR_IDS) assert.equal(names.pillarOfComponent(pillar), pillar);
+  assert.equal(names.pillarOfComponent('cloud-armor'), 'gateway');
+  assert.equal(names.pillarOfComponent('model-armor'), 'guardrails');
+  assert.equal(names.pillarOfComponent('semantic-gov'), 'guardrails');
+  assert.equal(names.pillarOfComponent('auth-manager'), 'secrets');
+  assert.equal(names.pillarOfComponent('secret-manager'), 'secrets');
+  assert.equal(names.pillarOfComponent('hashicorp-vault'), 'secrets');
+  assert.equal(names.pillarOfComponent('kms-ekm'), 'secrets');
+  assert.equal(names.pillarOfComponent('sessions'), 'memory');
+  assert.equal(names.pillarOfComponent('memory-bank'), 'memory');
+  assert.equal(names.pillarOfComponent('rag-grounding'), 'tools');
+  assert.equal(names.pillarOfComponent('catalog'), 'tools');
+  assert.equal(names.pillarOfComponent('dest:a2a'), 'tools');
+  assert.equal(names.pillarOfComponent('dest:api'), 'tools');
+  assert.equal(names.pillarOfComponent('eval-engine'), 'eval');
+  assert.equal(names.pillarOfComponent('cloud-trace-log'), 'eval');
+  assert.equal(names.pillarOfComponent('log-router-pubsub'), 'eval');
+  assert.equal(names.pillarOfComponent('external-siem'), 'eval');
+  assert.equal(names.pillarOfComponent('caller', DEFAULT_INPUTS), 'deploy');
+  assert.equal(names.pillarOfComponent('caller', { ...DEFAULT_INPUTS, idpStack: 'byo-idp' }), 'identity');
   for (const part of PART_IDS) {
     assert.ok(names.nodesOf(part).length > 0);
-    for (const node of names.nodesOf(part)) assert.ok(names.SVG_NODE_IDS.includes(node));
+    for (const comp of names.nodesOf(part)) assert.ok(names.COMPONENT_IDS.includes(comp));
   }
 });
 
-test('thirty v2 fields: twenty-three ordinary inputs, six pillar overrides, have; codes are unique', () => {
-  assert.equal(FIELDS.length, 30);
-  assert.equal(FIELDS.filter((field) => field.key.startsWith('ov_')).length, 6);
+test('thirty-nine v3 fields: thirty-one ordinary inputs, seven pillar overrides, have; codes are unique', () => {
+  assert.equal(FIELDS.length, 39);
+  assert.equal(FIELDS.filter((field) => field.key.startsWith('ov_')).length, 7);
   assert.deepEqual(FIELDS.map((field) => field.key), Object.keys(DEFAULT_INPUTS));
-  assert.equal(new Set(FIELDS.map((field) => field.code)).size, 30);
+  assert.equal(new Set(FIELDS.map((field) => field.code)).size, 39);
   assert.equal(fieldFor('criticality').code, 'ct');
-  assert.equal(fieldFor('multiRegion').code, 'mr');
-  assert.equal(fieldFor('enableGovernance').code, 'sg');
+  assert.equal(fieldFor('modelMode').code, 'mm');
+  assert.equal(fieldFor('memoryMode').code, 'mem');
+  assert.equal(fieldFor('ragMode').code, 'rag');
+  assert.equal(fieldFor('evalMode').code, 'ev');
+  assert.equal(fieldFor('encryption').code, 'enc');
+  assert.equal(fieldFor('secretsStack').code, 'sec');
+  assert.equal(fieldFor('idpStack').code, 'idp');
+  assert.equal(fieldFor('siemStack').code, 'siem');
   assert.equal(fieldFor('have').code, 'hv');
   for (const field of FIELDS) for (const id of field.sources) assert.ok(SOURCES[id], `${field.key}: ${id}`);
-  assert.deepEqual(OVERRIDE_PILLARS, ['identity', 'gateway', 'guardrails', 'tools', 'catalog', 'observe']);
+  assert.deepEqual(OVERRIDE_PILLARS, ['identity', 'secrets', 'gateway', 'guardrails', 'memory', 'tools', 'eval']);
   assert.equal(pillarOverrideKey('deploy'), null);
+  assert.equal(pillarOverrideKey('model'), null);
   assert.equal(pillarOverrideKey('resilience'), null);
-  assert.equal(pillarOverrideKey('gateway'), 'ov_gateway');
+  assert.equal(pillarOverrideKey('secrets'), 'ov_secrets');
   assert.deepEqual(HAVE_PARTS, ['gatewayIn', 'gatewayOut', 'armor', 'governance']);
 });
 
 test('groups cover every field once in order', () => {
-  assert.deepEqual(GROUPS.map((group) => group.label), ['Agent', 'Callers', 'Reaches', 'Risk', 'Compliance', 'Names', 'Your choices']);
+  assert.deepEqual(GROUPS.map((group) => group.label), [
+    '1. Workload & Criticality',
+    '2. Stack & Model',
+    '3. Memory, RAG, Tools & Evals',
+    '4. Security, KMS & Compliance',
+    '5. Customer BYO / 3P & Names',
+    'Pillar overrides',
+  ]);
   assert.deepEqual(GROUPS.flatMap((group) => group.keys), FIELDS.map((field) => field.key));
   assert.equal(GROUPS[GROUPS.length - 1]?.collapsed, true);
 });
 
-test('defaults and sanitize/coerce work for v2 inputs', () => {
+test('defaults and sanitize/coerce work for v3 inputs', () => {
   assert.deepEqual(sanitize({}), { ...DEFAULT_INPUTS, have: [] });
   assert.equal(DEFAULT_INPUTS.criticality, 'tier2');
-  assert.equal(DEFAULT_INPUTS.multiRegion, 'auto');
-  assert.equal(DEFAULT_INPUTS.enableGovernance, false);
+  assert.equal(DEFAULT_INPUTS.modelMode, 'gemini-payg');
+  assert.equal(DEFAULT_INPUTS.memoryMode, 'sessions');
+  assert.equal(DEFAULT_INPUTS.evalMode, 'offline');
+  assert.equal(DEFAULT_INPUTS.encryption, 'google-managed');
   assert.ok(REGIONS.includes(DEFAULT_INPUTS.region));
   for (const field of FIELDS) {
     if (field.type === 'choice') assert.ok(field.choices?.some((choice) => choice.value === DEFAULT_INPUTS[field.key]), field.key);
     assert.ok(displayValue(field, DEFAULT_INPUTS).length > 0, field.key);
   }
-  const out = sanitize({ criticality: 'tier1', multiRegion: 'multi', framework: 'crewai', enableGovernance: true, ov_gateway: 'opt2', mcpServers: 99 });
+  const out = sanitize({
+    criticality: 'tier1',
+    modelMode: 'gemini-pt',
+    memoryMode: 'external-dr',
+    encryption: 'ekm',
+    secretsStack: 'hashicorp-vault',
+    ov_eval: 'opt2',
+    mcpServers: 99,
+  });
   assert.equal(out.criticality, 'tier1');
-  assert.equal(out.multiRegion, 'multi');
-  assert.equal(out.framework, 'crewai');
-  assert.equal(out.enableGovernance, true);
-  assert.equal(out.ov_gateway, 'opt2');
+  assert.equal(out.modelMode, 'gemini-pt');
+  assert.equal(out.memoryMode, 'external-dr');
+  assert.equal(out.encryption, 'ekm');
+  assert.equal(out.secretsStack, 'hashicorp-vault');
+  assert.equal(out.ov_eval, 'opt2');
   assert.equal(out.mcpServers, 50);
   assert.equal(coerce(fieldFor('criticality'), 'tier4'), undefined);
 });

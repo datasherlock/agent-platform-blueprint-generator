@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { DEFAULT_INPUTS, FIELDS, OVERRIDE_PILLARS, REGIONS, pillarOverrideKey, sanitize } from '../js/fields.js';
-import { History, MERGE_WINDOW_MS, changedKeys, decodeInputs, encodeInputs, sameInputs } from '../js/store.js';
+import { History, MERGE_WINDOW_MS, changedKeys, decodeInputs, decodeTab, encodeInputs, sameInputs } from '../js/store.js';
 
 /**
  * @typedef {import('../js/types.js').Inputs} Inputs
@@ -47,7 +47,7 @@ function sweep() {
     for (const value of valuesOf(field)) all.push(inputs({ [field.key]: value }));
   }
   const random = randomSource();
-  for (let round = 0; round < 400; round++) {
+  for (let round = 0; round < 500; round++) {
     /** @type {Record<string, unknown>} */
     const patch = {};
     for (const field of FIELDS) {
@@ -67,9 +67,9 @@ test('the default plan has an empty link', () => {
   assert.deepEqual(decodeInputs(''), { ...DEFAULT_INPUTS });
 });
 
-test('round trip: every link opens the plan it was copied from', () => {
+test('round trip: every v3 key opens the plan it was copied from', () => {
   const all = sweep();
-  assert.ok(all.length > 400);
+  assert.ok(all.length > 500);
   for (const state of all) {
     const link = encodeInputs(state);
     assert.deepEqual(decodeInputs(link), state, link);
@@ -78,7 +78,7 @@ test('round trip: every link opens the plan it was copied from', () => {
   }
 });
 
-test('round trip over the sweep: hosts, regions, pillar overrides, Preview switch, frameworks', () => {
+test('round trip over all 39 fields and v3 combinations: hosts, regions, pillar overrides, Preview, frameworks', () => {
   let count = 0;
   for (const host of /** @type {const} */ (['runtime', 'cloudrun', 'gke', 'other'])) {
     for (const region of REGIONS) {
@@ -98,7 +98,54 @@ test('round trip over the sweep: hosts, regions, pillar overrides, Preview switc
       }
     }
   }
-  assert.equal(count, 4 * 23 * 6 * 5 * 2 * 7);
+  assert.equal(count, 4 * 23 * 7 * 5 * 2 * 7);
+});
+
+test('round trip explicitly covers all v3-specific fields (modelMode, memoryMode, evalMode, encryption, dataResidency, sandbox, BYO stacks)', () => {
+  const state = inputs({
+    criticality: 'tier1',
+    multiRegion: 'multi',
+    callers: 'ge',
+    framework: 'langgraph',
+    host: 'gke',
+    region: 'europe-west4',
+    modelMode: 'gemini-pt',
+    memoryMode: 'external-dr',
+    ragMode: 'vertex-ai-search',
+    evalMode: 'online-offline',
+    mcpServers: 4,
+    otherAgents: 2,
+    apis: 1,
+    googleData: false,
+    sandbox: true,
+    privateDest: true,
+    creds: 'own',
+    actions: 'write',
+    sensitivity: 'regulated',
+    untrusted: true,
+    vpcsc: true,
+    encryption: 'ekm',
+    hipaa: true,
+    dataResidency: true,
+    enableGovernance: true,
+    allowPreview: false,
+    secretsStack: 'hashicorp-vault',
+    idpStack: 'byo-idp',
+    siemStack: 'byo-siem',
+    project: 'acme-agent-prod',
+    agent: 'claims-bot',
+    ov_identity: 'opt2',
+    ov_secrets: 'opt1',
+    ov_gateway: 'opt3',
+    ov_guardrails: 'opt2',
+    ov_memory: 'opt1',
+    ov_tools: 'opt2',
+    ov_eval: 'opt3',
+    have: ['gatewayIn', 'armor'],
+  });
+  const encoded = encodeInputs(state);
+  assert.deepEqual(decodeInputs(encoded), state);
+  assert.deepEqual(decodeInputs(`#${encoded}`), state);
 });
 
 test('a link holds only what differs from the defaults, in the order of the inputs', () => {
@@ -106,14 +153,24 @@ test('a link holds only what differs from the defaults, in the order of the inpu
     criticality: 'tier1',
     multiRegion: 'multi',
     host: 'gke',
+    modelMode: 'gemini-pt',
     mcpServers: 3,
+    sandbox: true,
     sensitivity: 'personal',
+    encryption: 'ekm',
     enableGovernance: true,
+    secretsStack: 'hashicorp-vault',
     ov_guardrails: 'opt2',
     have: ['gatewayOut'],
   });
-  assert.equal(encodeInputs(state), 'ct=tier1&mr=multi&h=gke&mcp=3&s=personal&sg=1&p.guardrails=opt2&hv=gatewayOut');
-  assert.deepEqual(decodeInputs('#ct=tier1&mr=multi&h=gke&mcp=3&s=personal&sg=1&p.guardrails=opt2&hv=gatewayOut'), state);
+  assert.equal(
+    encodeInputs(state),
+    'ct=tier1&mr=multi&h=gke&mm=gemini-pt&mcp=3&sb=1&s=personal&enc=ekm&sg=1&sec=hashicorp-vault&p.guardrails=opt2&hv=gatewayOut',
+  );
+  assert.deepEqual(
+    decodeInputs('#ct=tier1&mr=multi&h=gke&mm=gemini-pt&mcp=3&sb=1&s=personal&enc=ekm&sg=1&sec=hashicorp-vault&p.guardrails=opt2&hv=gatewayOut'),
+    state,
+  );
 
   const codes = FIELDS.map((field) => field.code);
   for (const other of sweep().slice(0, 200)) {
@@ -131,12 +188,29 @@ test('a link holds only what differs from the defaults, in the order of the inpu
   }
 });
 
-test('v1 hash compatibility: e=trying/production maps to criticality and o.* is ignored', () => {
+test('v1 and v2 backward hash compatibility (SPEC-v3 §3)', () => {
   assert.equal(decodeInputs('e=trying').criticality, 'tier3');
   assert.equal(decodeInputs('e=production').criticality, 'tier2');
-  assert.equal(decodeInputs('e=trying&ct=tier1').criticality, 'tier1', 'explicit v2 ct overrides legacy e');
+  assert.equal(decodeInputs('e=trying&ct=tier1').criticality, 'tier1', 'explicit ct overrides legacy e');
   assert.deepEqual(decodeInputs('e=trying&o.armor=off&o.gatewayOut=on&mcp=4'), inputs({ criticality: 'tier3', mcpServers: 4 }));
   assert.equal(decodeInputs('e=nonsense').criticality, DEFAULT_INPUTS.criticality);
+
+  assert.equal(decodeInputs('m=google').modelMode, 'gemini-payg');
+  assert.equal(decodeInputs('m=external').modelMode, 'external-llm');
+  assert.equal(decodeInputs('m=external&mm=gemini-pt').modelMode, 'gemini-pt', 'explicit mm overrides legacy m');
+
+  assert.equal(decodeInputs('ck=1').encryption, 'cmek');
+  assert.equal(decodeInputs('ck=0').encryption, 'google-managed');
+  assert.equal(decodeInputs('ck=1&enc=ekm').encryption, 'ekm', 'explicit enc overrides legacy ck');
+
+  assert.equal(decodeInputs('p.observe=opt2').ov_eval, 'opt2');
+  assert.equal(decodeInputs('p.catalog=defer').ov_tools, 'defer');
+  assert.equal(decodeInputs('p.observe=opt2&p.eval=opt3').ov_eval, 'opt3', 'explicit p.eval overrides legacy p.observe');
+  assert.equal(decodeInputs('p.catalog=defer&p.tools=opt1').ov_tools, 'opt1', 'explicit p.tools overrides legacy p.catalog');
+
+  assert.equal(decodeTab('t=plan'), 'blueprint');
+  assert.equal(decodeTab('#t=compare&mcp=3'), 'compare');
+  assert.equal(decodeTab('t=invalid'), null);
 });
 
 test('switches and the set of parts already set up travel as short text', () => {
@@ -152,6 +226,13 @@ test('bad link values fall back to the defaults without an error', () => {
     'h=moon',
     'ct=tier9',
     'mr=dual',
+    'mm=unknown',
+    'mem=redis',
+    'ev=none',
+    'enc=byok',
+    'sec=aws',
+    'idp=ldap',
+    'siem=elk',
     'mcp=abc',
     'mcp=-4',
     's=',
@@ -167,7 +248,7 @@ test('bad link values fall back to the defaults without an error', () => {
   ]) {
     assert.doesNotThrow(() => decodeInputs(garbage), garbage);
   }
-  assert.deepEqual(decodeInputs('h=moon&ct=tier9&s=&zzz=1&p.guardrails=maybe&hv=identity&p=NOT A PROJECT'), defaults);
+  assert.deepEqual(decodeInputs('h=moon&ct=tier9&mm=unknown&s=&zzz=1&p.guardrails=maybe&hv=identity&p=NOT A PROJECT'), defaults);
   assert.deepEqual(decodeInputs('h=moon&s=regulated&mcp=abc&ag=4'), inputs({ sensitivity: 'regulated', otherAgents: 4 }));
   // Numbers outside range or non-integers fall back to the default.
   assert.equal(decodeInputs('mcp=9999').mcpServers, defaults.mcpServers);

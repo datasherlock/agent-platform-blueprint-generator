@@ -1,20 +1,27 @@
 // @ts-check
 /**
- * The v2 inputs: what each one is called, its default, its limits, and how a raw value is made safe (SPEC-v2 4.2).
+ * The v3 Left Requirements Workbench inputs: names, defaults, limits, and sanitization (SPEC-v3 section 3).
  */
 import {
   ACTION_NAMES,
   CALLER_NAMES,
   CREDS_NAMES,
   CRITICALITY_NAMES,
+  ENCRYPTION_NAMES,
+  EVAL_MODE_NAMES,
   FRAMEWORK_NAMES,
-  MODEL_NAMES,
+  IDP_STACK_NAMES,
+  MEMORY_MODE_NAMES,
+  MODEL_MODE_NAMES,
   MULTI_REGION_NAMES,
   PART_NAMES,
   PILLAR_IDS,
   PILLAR_NAMES,
   PILLAR_OVERRIDE_NAMES,
+  RAG_MODE_NAMES,
+  SECRETS_STACK_NAMES,
   SENSITIVITY_NAMES,
+  SIEM_STACK_NAMES,
   capitalize,
   hostLabel,
 } from './names.js';
@@ -37,22 +44,22 @@ export const PART_IDS = /** @type {readonly PartId[]} */ (
 /** The project-level parts a platform team sets up once, in PART_IDS order. */
 export const HAVE_PARTS = /** @type {readonly HavePart[]} */ (Object.freeze(['gatewayIn', 'gatewayOut', 'armor', 'governance']));
 
-/** The six architectural pillars with an explicit ov_<pillar> override (deploy and resilience switch host/multiRegion directly). */
-export const OVERRIDE_PILLARS = /** @type {readonly Exclude<PillarId, 'deploy'|'resilience'>[]} */ (
-  Object.freeze(['identity', 'gateway', 'guardrails', 'tools', 'catalog', 'observe'])
+/** The seven architectural pillars with an explicit ov_<pillar> override (deploy, model, resilience patch host/modelMode/multiRegion directly). */
+export const OVERRIDE_PILLARS = /** @type {readonly Exclude<PillarId, 'deploy'|'model'|'resilience'>[]} */ (
+  Object.freeze(['identity', 'secrets', 'gateway', 'guardrails', 'memory', 'tools', 'eval'])
 );
 
 /**
- * The input that holds a pillar's override, or null for deploy and resilience.
+ * The input that holds a pillar's override, or null for deploy, model, and resilience.
  * @param {PillarId} pillar
  * @returns {InputKey | null}
  */
 export function pillarOverrideKey(pillar) {
-  return pillar === 'deploy' || pillar === 'resilience' ? null : /** @type {InputKey} */ (`ov_${pillar}`);
+  return pillar === 'deploy' || pillar === 'model' || pillar === 'resilience' ? null : /** @type {InputKey} */ (`ov_${pillar}`);
 }
 
 /**
- * Legacy helper kept for tests/tools checking low-level part keys: returns null in v2 because overrides live on pillars.
+ * Legacy helper returning null in v3 because overrides live on pillars.
  * @param {PartId} _part
  * @returns {InputKey | null}
  */
@@ -91,33 +98,42 @@ export const REGIONS = Object.freeze([
 export const DEFAULT_INPUTS = Object.freeze({
   criticality: 'tier2',
   multiRegion: 'auto',
+  callers: 'app',
   framework: 'adk',
   host: 'runtime',
   region: 'us-central1',
-  callers: 'app',
-  model: 'google',
+  modelMode: 'gemini-payg',
+  memoryMode: 'sessions',
+  ragMode: 'none',
+  evalMode: 'offline',
   mcpServers: 2,
   otherAgents: 0,
   apis: 0,
   googleData: true,
-  creds: 'none',
+  sandbox: false,
   privateDest: false,
-  sensitivity: 'internal',
+  creds: 'none',
   actions: 'read',
+  sensitivity: 'internal',
   untrusted: false,
+  vpcsc: false,
+  encryption: 'google-managed',
+  hipaa: false,
+  dataResidency: false,
   enableGovernance: false,
   allowPreview: true,
-  vpcsc: false,
-  cmek: false,
-  hipaa: false,
+  secretsStack: 'gcp-native',
+  idpStack: 'gcp-iam',
+  siemStack: 'cloud-native',
   project: 'my-project',
   agent: 'my-agent',
   ov_identity: 'auto',
+  ov_secrets: 'auto',
   ov_gateway: 'auto',
   ov_guardrails: 'auto',
+  ov_memory: 'auto',
   ov_tools: 'auto',
-  ov_catalog: 'auto',
-  ov_observe: 'auto',
+  ov_eval: 'auto',
   have: /** @type {HavePart[]} */ (/** @type {unknown} */ (Object.freeze([]))),
 });
 
@@ -134,13 +150,14 @@ const HOSTS = /** @type {const} */ (['runtime', 'cloudrun', 'gke', 'other']);
 
 /** @type {Field[]} */
 const ORDINARY = [
+  // Group 1: Workload & Criticality
   {
     key: 'criticality',
     code: 'ct',
     type: 'choice',
     label: 'Criticality tier',
     help: 'Sets target uptime, high availability (HA), disaster recovery (DR), and deferral.',
-    group: 'agent',
+    group: 'workload',
     choices: choicesFrom(CRITICALITY_NAMES),
     sources: ['c-blueprint-rpo-rto', 'c-defer-tier3'],
   },
@@ -150,17 +167,28 @@ const ORDINARY = [
     type: 'choice',
     label: 'Regional topology',
     help: 'Single region, or active-active multi-region (automatic turns on for Tier 1).',
-    group: 'agent',
+    group: 'workload',
     choices: choicesFrom(MULTI_REGION_NAMES),
     sources: ['ha-run-multiregion-purpose', 'ha-gke-mc-gateway', 'ha-rt-multiregion-endpoints'],
   },
   {
+    key: 'callers',
+    code: 'c',
+    type: 'choice',
+    label: 'Used by',
+    help: 'Who or what sends requests to the agent.',
+    group: 'workload',
+    choices: choicesFrom(CALLER_NAMES),
+    sources: [],
+  },
+  // Group 2: Stack & Model Availability
+  {
     key: 'framework',
     code: 'fw',
     type: 'choice',
-    label: 'Built with',
-    help: "What the agent's code is written in.",
-    group: 'agent',
+    label: 'Framework',
+    help: 'Agent SDK or orchestration framework.',
+    group: 'stack',
     choices: choicesFrom(FRAMEWORK_NAMES),
     sources: ['rt-fw-adk-full', 'rt-fw-sdk-templates', 'rt-fw-custom'],
   },
@@ -168,9 +196,9 @@ const ORDINARY = [
     key: 'host',
     code: 'h',
     type: 'choice',
-    label: 'Runs on',
-    help: "Where the agent's code runs.",
-    group: 'agent',
+    label: 'Runtime host',
+    help: 'Compute platform where the agent executes.',
+    group: 'stack',
     choices: HOSTS.map((host) => ({ value: host, label: capitalize(hostLabel(host)) })),
     sources: [],
   },
@@ -178,39 +206,60 @@ const ORDINARY = [
     key: 'region',
     code: 'r',
     type: 'choice',
-    label: 'Region',
-    help: 'Decides which control services are available and where data rests.',
-    group: 'agent',
+    label: 'Primary region',
+    help: 'Controls service availability and regional data residency.',
+    group: 'stack',
     choices: REGIONS.map((region) => ({ value: region, label: region })),
     sources: ['loc-residency', 'loc-features'],
   },
   {
-    key: 'callers',
-    code: 'c',
+    key: 'modelMode',
+    code: 'mm',
     type: 'choice',
-    label: 'Used by',
-    help: 'Who or what sends it requests.',
-    group: 'callers',
-    choices: choicesFrom(CALLER_NAMES),
-    sources: [],
+    label: 'Model availability',
+    help: 'Gemini endpoint topology, Provisioned Throughput (PT), Model Garden Model as a Service (MaaS), or external API.',
+    group: 'stack',
+    choices: choicesFrom(MODEL_MODE_NAMES),
+    sources: ['mod-global-availability', 'mod-pt-overview', 'mod-claude-maas', 'gw-llm-access'],
+  },
+  // Group 3: Memory, Tools & Evals
+  {
+    key: 'memoryMode',
+    code: 'mem',
+    type: 'choice',
+    label: 'Memory & state',
+    help: 'Stateless, Sessions, Memory Bank, or external multi-region Spanner/Firestore.',
+    group: 'tools',
+    choices: choicesFrom(MEMORY_MODE_NAMES),
+    sources: ['ses-history', 'mem-remembers', 'ha-spanner-sla'],
   },
   {
-    key: 'model',
-    code: 'm',
+    key: 'ragMode',
+    code: 'rag',
     type: 'choice',
-    label: 'AI model',
-    help: 'A model on the platform, or one hosted elsewhere.',
-    group: 'reaches',
-    choices: choicesFrom(MODEL_NAMES),
-    sources: [],
+    label: 'Search & RAG',
+    help: 'Retrieval-Augmented Generation (RAG) via Agent Search, RAG Engine, Google Search, or BYO database vectors.',
+    group: 'tools',
+    choices: choicesFrom(RAG_MODE_NAMES),
+    sources: ['rag-overview', 'rag-search-rename', 'rag-search-acl', 'rag-byo-alloydb-scann'],
+  },
+  {
+    key: 'evalMode',
+    code: 'ev',
+    type: 'choice',
+    label: 'Agent evaluations',
+    help: 'Manual checks, offline CI/CD regressions, or continuous online trace evaluation.',
+    group: 'tools',
+    choices: choicesFrom(EVAL_MODE_NAMES),
+    sources: ['eval-kinds', 'eval-offline-what', 'eval-online-what'],
   },
   {
     key: 'mcpServers',
     code: 'mcp',
     type: 'integer',
-    label: 'Tool servers',
-    help: 'Tool servers (MCP servers) it calls.',
-    group: 'reaches',
+    label: 'MCP tool servers',
+    help: 'Model Context Protocol (MCP) tool servers the agent calls.',
+    group: 'tools',
     min: 0,
     max: 50,
     sources: [],
@@ -219,9 +268,9 @@ const ORDINARY = [
     key: 'otherAgents',
     code: 'ag',
     type: 'integer',
-    label: 'Other agents',
-    help: 'Other agents it calls.',
-    group: 'reaches',
+    label: 'A2A peer agents',
+    help: 'Other agent-to-agent (A2A) peers the agent calls.',
+    group: 'tools',
     min: 0,
     max: 50,
     sources: [],
@@ -230,9 +279,9 @@ const ORDINARY = [
     key: 'apis',
     code: 'api',
     type: 'integer',
-    label: 'Outside services',
-    help: 'Outside APIs and services it calls directly.',
-    group: 'reaches',
+    label: 'Outside REST APIs',
+    help: 'External REST APIs and services the agent calls directly.',
+    group: 'tools',
     min: 0,
     max: 50,
     sources: [],
@@ -242,57 +291,105 @@ const ORDINARY = [
     code: 'gd',
     type: 'boolean',
     label: 'Google Cloud data',
-    help: 'Reads or writes BigQuery, Cloud Storage and the like.',
-    group: 'reaches',
+    help: 'Reads or writes BigQuery, Cloud Storage, or Search grounding stores.',
+    group: 'tools',
     sources: [],
   },
   {
-    key: 'creds',
-    code: 'cr',
-    type: 'choice',
-    label: 'Signing in to outside services',
-    help: 'How the agent signs in to services outside Google Cloud.',
-    group: 'reaches',
-    choices: choicesFrom(CREDS_NAMES),
-    sources: ['am-api-key-when', 'am-2lo-when', 'am-3lo-when'],
+    key: 'sandbox',
+    code: 'sb',
+    type: 'boolean',
+    label: 'Code / browser sandbox',
+    help: 'Uses Agent Sandbox for untrusted code execution or computer use.',
+    group: 'tools',
+    sources: ['sb-ga', 'sb-code-any-host', 'sb-egress-via-psc'],
   },
   {
     key: 'privateDest',
     code: 'pd',
     type: 'boolean',
-    label: 'Private destinations',
-    help: 'Some destinations are on a private network.',
-    group: 'reaches',
-    sources: ['gwn-when-vpc'],
+    label: 'Private VPC destinations',
+    help: 'Reaches private VPC endpoints over Private Service Connect.',
+    group: 'tools',
+    sources: ['gwn-when-vpc', 'mod-multiregion-psc'],
   },
   {
-    key: 'sensitivity',
-    code: 's',
+    key: 'creds',
+    code: 'cr',
     type: 'choice',
-    label: 'Data sensitivity',
-    help: 'The most sensitive data the agent sees.',
-    group: 'risk',
-    choices: choicesFrom(SENSITIVITY_NAMES),
-    sources: [],
+    label: 'External credentials',
+    help: 'How the agent authenticates to outside services.',
+    group: 'tools',
+    choices: choicesFrom(CREDS_NAMES),
+    sources: ['am-api-key-when', 'am-2lo-when', 'am-3lo-when'],
   },
   {
     key: 'actions',
     code: 'act',
     type: 'choice',
-    label: 'What it can do',
-    help: 'Only looks things up, or can change things (send, pay, update).',
-    group: 'risk',
+    label: 'Tool actions',
+    help: 'Read-only lookups, or write actions (send, pay, update).',
+    group: 'tools',
+    wide: true,
     choices: choicesFrom(ACTION_NAMES),
+    sources: [],
+  },
+  // Group 4: Security, KMS & Compliance
+  {
+    key: 'sensitivity',
+    code: 's',
+    type: 'choice',
+    label: 'Data sensitivity',
+    help: 'Highest data classification the agent handles.',
+    group: 'security',
+    choices: choicesFrom(SENSITIVITY_NAMES),
     sources: [],
   },
   {
     key: 'untrusted',
     code: 'ut',
     type: 'boolean',
-    label: 'Outside content',
-    help: 'Reads content your organisation did not write: web pages, emails, uploads.',
-    group: 'risk',
+    label: 'Untrusted external text',
+    help: 'Reads third-party web pages, emails, or user file uploads.',
+    group: 'security',
     sources: [],
+  },
+  {
+    key: 'vpcsc',
+    code: 'vs',
+    type: 'boolean',
+    label: 'VPC Service Controls',
+    help: 'Project sits inside a VPC Service Controls security perimeter.',
+    group: 'security',
+    sources: [],
+  },
+  {
+    key: 'encryption',
+    code: 'enc',
+    type: 'choice',
+    label: 'Encryption & KMS',
+    help: 'Google-managed keys, Cloud Key Management Service (KMS), or External Key Manager (EKM).',
+    group: 'security',
+    choices: choicesFrom(ENCRYPTION_NAMES),
+    sources: ['kms-overview', 'kms-ekm-purpose', 'kms-ekm-partners'],
+  },
+  {
+    key: 'hipaa',
+    code: 'hp',
+    type: 'boolean',
+    label: 'HIPAA regulated',
+    help: 'Workload falls under HIPAA compliance boundaries.',
+    group: 'security',
+    sources: [],
+  },
+  {
+    key: 'dataResidency',
+    code: 'dr',
+    type: 'boolean',
+    label: 'Strict regional residency',
+    help: 'Keep data and machine-learning processing inside the chosen jurisdiction.',
+    group: 'security',
+    sources: ['loc-residency', 'mod-global-no-residency', 'mod-multiregion-residency'],
   },
   {
     key: 'enableGovernance',
@@ -300,52 +397,56 @@ const ORDINARY = [
     type: 'boolean',
     label: 'Action rules (Preview)',
     help: 'Opt in to Semantic governance policies (Preview, needs private network setup).',
-    group: 'risk',
+    group: 'security',
     sources: ['gov-preview', 'gov-gateway-vpc'],
   },
   {
     key: 'allowPreview',
     code: 'pv',
     type: 'boolean',
-    label: 'Preview features',
-    help: 'Allow features Google marks Preview.',
-    group: 'risk',
+    label: 'Allow Preview features',
+    help: 'Allow features Google marks Preview or Limited Preview.',
+    group: 'security',
     sources: [],
   },
+  // Group 5: Customer BYO / 3P Stack & Names
   {
-    key: 'vpcsc',
-    code: 'vs',
-    type: 'boolean',
-    label: 'Service perimeter',
-    help: 'The project is inside a VPC Service Controls perimeter.',
-    group: 'compliance',
-    sources: [],
+    key: 'secretsStack',
+    code: 'sec',
+    type: 'choice',
+    label: 'Secrets vault stack',
+    help: 'GCP-native Auth Manager / Secret Manager, or customer HashiCorp Vault (HCV).',
+    group: 'byo',
+    choices: choicesFrom(SECRETS_STACK_NAMES),
+    sources: ['am-what', 'kms-secret-regional', 'c-byo-hcv'],
   },
   {
-    key: 'cmek',
-    code: 'ck',
-    type: 'boolean',
-    label: 'Your own encryption keys',
-    help: 'Data has to be encrypted with keys you hold.',
-    group: 'compliance',
-    sources: [],
+    key: 'idpStack',
+    code: 'idp',
+    type: 'choice',
+    label: 'Identity provider (IdP)',
+    help: 'Google IAM only, or Okta / Microsoft Entra ID federation via Workforce and Workload Identity Federation (WIF).',
+    group: 'byo',
+    choices: choicesFrom(IDP_STACK_NAMES),
+    sources: ['byo-idp-workforce', 'byo-idp-workforce-vs-workload'],
   },
   {
-    key: 'hipaa',
-    code: 'hp',
-    type: 'boolean',
-    label: 'HIPAA',
-    help: 'The workload falls under HIPAA.',
-    group: 'compliance',
-    sources: [],
+    key: 'siemStack',
+    code: 'siem',
+    type: 'choice',
+    label: 'SIEM & APM target',
+    help: 'Cloud Trace and Logging, or Datadog / Splunk Security Information and Event Management (SIEM) and Application Performance Monitoring (APM) export.',
+    group: 'byo',
+    choices: choicesFrom(SIEM_STACK_NAMES),
+    sources: ['byo-siem-log-router', 'byo-siem-splunk', 'byo-siem-datadog'],
   },
   {
     key: 'project',
     code: 'p',
     type: 'text',
     label: 'Project ID',
-    help: 'Used in the commands.',
-    group: 'names',
+    help: 'Used in generated commands.',
+    group: 'byo',
     pattern: '[a-z][a-z0-9-]{4,28}[a-z0-9]',
     sources: [],
   },
@@ -354,8 +455,8 @@ const ORDINARY = [
     code: 'n',
     type: 'text',
     label: 'Agent name',
-    help: 'Used in the commands.',
-    group: 'names',
+    help: 'Used in generated commands.',
+    group: 'byo',
     pattern: '[a-z][a-z0-9-]{0,61}[a-z0-9]',
     sources: [],
   },
@@ -385,22 +486,21 @@ const HAVE = {
   sources: ['gw-one-gateway-per-project-region'],
 };
 
-/** Thirty fields: twenty-three ordinary inputs, six pillar overrides, `have`. Order is the order of the URL hash. */
+/** Thirty-nine fields: thirty-one ordinary workbench inputs, seven pillar overrides, `have`. Order is the URL hash order. */
 export const FIELDS = /** @type {readonly Field[]} */ (Object.freeze([...ORDINARY, ...OVERRIDES, HAVE]));
 
 /** @param {string} group */
 const keysOf = (group) => FIELDS.filter((field) => field.group === group).map((field) => field.key);
 
-/** `Field.group` holds a group's `id`. */
+/** `Field.group` holds a group's `id`. The 5 Left Workbench groups plus `choices`. */
 export const GROUPS = /** @type {readonly { id: string, label: string, keys: InputKey[], collapsed?: boolean }[]} */ (
   Object.freeze([
-    { id: 'agent', label: 'Agent', keys: keysOf('agent') },
-    { id: 'callers', label: 'Callers', keys: keysOf('callers') },
-    { id: 'reaches', label: 'Reaches', keys: keysOf('reaches') },
-    { id: 'risk', label: 'Risk', keys: keysOf('risk') },
-    { id: 'compliance', label: 'Compliance', keys: keysOf('compliance') },
-    { id: 'names', label: 'Names', keys: keysOf('names') },
-    { id: 'choices', label: 'Your choices', keys: keysOf('choices'), collapsed: true },
+    { id: 'workload', label: '1. Workload & Criticality', keys: keysOf('workload') },
+    { id: 'stack', label: '2. Stack & Model', keys: keysOf('stack') },
+    { id: 'tools', label: '3. Memory, RAG, Tools & Evals', keys: keysOf('tools') },
+    { id: 'security', label: '4. Security, KMS & Compliance', keys: keysOf('security') },
+    { id: 'byo', label: '5. Customer BYO / 3P & Names', keys: keysOf('byo') },
+    { id: 'choices', label: 'Pillar overrides', keys: keysOf('choices'), collapsed: true },
   ])
 );
 
@@ -455,7 +555,7 @@ export function coerce(field, raw) {
 }
 
 /**
- * Turns anything into a full, valid set of inputs. Unknown keys are ignored; bad values fall back to the default.
+ * Turns anything into a full, valid set of inputs. Unknown keys are ignored; bad values fall back to defaults.
  * @param {Record<string, unknown>} raw
  * @returns {Inputs}
  */
@@ -473,7 +573,7 @@ export function sanitize(raw) {
 }
 
 /**
- * The value of a field as words, for a summary line or a control that is shut.
+ * The value of a field as words, for diffs, Compare, and accessibility labels.
  * @param {Field} field
  * @param {Inputs} inputs
  * @returns {string}

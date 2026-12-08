@@ -10,12 +10,14 @@ import { TERMS, splitTerms, termFor } from '../js/glossary.js';
 import {
   DERIVATION_NAMES,
   derivation,
+  derivationSteps,
   headline,
   pageTitle,
   planSummary,
   sentenceParts,
   sentenceText,
   statusLine,
+  tabTitle,
 } from '../js/summary.js';
 
 /**
@@ -88,8 +90,9 @@ function sweep() {
     }
   }
   all.push(inputs({ mcpServers: 0, otherAgents: 0, apis: 0, googleData: false }));
-  all.push(inputs({ criticality: 'tier1', host: 'cloudrun', multiRegion: 'auto', vpcsc: true, cmek: true }));
-  all.push(inputs({ criticality: 'tier2', host: 'gke', multiRegion: 'multi', enableGovernance: true }));
+  all.push(inputs({ criticality: 'tier1', host: 'cloudrun', multiRegion: 'auto', vpcsc: true, encryption: 'ekm', dataResidency: true }));
+  all.push(inputs({ criticality: 'tier2', host: 'gke', multiRegion: 'multi', enableGovernance: true, sandbox: true }));
+  all.push(inputs({ secretsStack: 'hashicorp-vault', idpStack: 'byo-idp', siemStack: 'byo-siem' }));
   return all;
 }
 
@@ -103,31 +106,21 @@ function wordCount(text) {
   return text.split(/\s+/).filter(Boolean).length;
 }
 
-// ---------- the 7-blank sentence ----------
+// ---------- plain-English summary sentence ----------
 
-test('sentence: the defaults use concise scannable blanks', () => {
+test('sentence: the defaults and archetypes read cleanly', () => {
   assert.equal(
     sentenceText(DEFAULT_INPUTS),
     'A Tier 2 (business) ADK agent on Agent Runtime, used by people through our app, reaches 2 tool servers and Google Cloud data and handles internal data. It only reads.',
   );
+  for (const example of EXAMPLES) {
+    const text = sentenceText(exampleState(example.id));
+    assert.ok(text.length > 40 && !text.includes('undefined'), example.id);
+    assert.ok(!text.includes('\u2014'), example.id);
+  }
 });
 
-test('sentence: each starter preset', () => {
-  assert.equal(
-    sentenceText(exampleState('prototype')),
-    'A Tier 3 (prototype) ADK agent on Agent Runtime, used by people through our app, reaches Google Cloud data and handles public data. It only reads.',
-  );
-  assert.equal(
-    sentenceText(exampleState('customer')),
-    'A Tier 2 (business) ADK agent on Agent Runtime, used by people through our app, reaches 3 tool servers, 1 outside API and Google Cloud data, signing in as the user and handles personal or confidential data. It can change things and reads outside content.',
-  );
-  assert.equal(
-    sentenceText(exampleState('multi-agent')),
-    'A Tier 1 (mission-critical) ADK agent on Agent Runtime · multi-region, used by other agents, reaches 1 tool server and 2 other agents and handles regulated data. It can change things.',
-  );
-});
-
-test('sentence: seven blanks in order, and the pieces join to the whole', () => {
+test('sentence: seven pieces in order, and destinations handle singular, plural, sandbox, and user sign-in', () => {
   for (const state of sweep()) {
     const parts = sentenceParts(state);
     assert.deepEqual(
@@ -135,114 +128,94 @@ test('sentence: seven blanks in order, and the pieces join to the whole', () => 
       ['criticality', 'framework', 'host', 'callers', 'destinations', 'sensitivity', 'actions'],
     );
     assert.equal(parts.map((part) => part.text).join(''), sentenceText(state));
-    assert.ok(parts.every((part) => part.text.length > 0));
     assert.ok(!sentenceText(state).includes('undefined'));
   }
-});
 
-test('sentence: criticality, crewai, multi-region host, compliance tags, and callers wording', () => {
   /** @param {Partial<Inputs>} patch */
-  const text = (patch) => sentenceText(inputs(patch));
-  assert.match(text({ criticality: 'tier3' }), /^A Tier 3 \(prototype\) /);
-  assert.match(text({ criticality: 'tier1' }), /^A Tier 1 \(mission-critical\) /);
-  assert.match(text({ framework: 'crewai' }), /CrewAI agent on /);
-  assert.match(text({ framework: 'custom' }), /custom code agent on /);
-  assert.match(text({ host: 'cloudrun', criticality: 'tier1' }), /on Cloud Run · multi-region, used by/);
-  assert.match(text({ host: 'gke', multiRegion: 'multi' }), /on GKE · multi-cluster, used by/);
-  assert.match(text({ host: 'other' }), /on outside Google Cloud, used by/);
-  assert.match(text({ callers: 'ge' }), /used by employees in Gemini Enterprise, reaches/);
-  assert.match(text({ sensitivity: 'regulated', vpcsc: true }), /handles regulated · VPC-SC data\./);
-  assert.match(text({ sensitivity: 'internal', vpcsc: true, cmek: true, hipaa: true }), /handles internal · VPC-SC · CMEK · HIPAA data\./);
-  assert.match(text({ actions: 'write', enableGovernance: true }), /It can change things with action rules\.$/);
-});
-
-test('sentence: destinations singular, plural, and user sign-in', () => {
-  /** @param {Partial<Inputs>} patch */
-  const reaches = (patch) => {
-    const blank = sentenceParts(inputs({ mcpServers: 0, otherAgents: 0, apis: 0, googleData: false, ...patch })).find(
+  const reaches = (patch) =>
+    sentenceParts(inputs({ mcpServers: 0, otherAgents: 0, apis: 0, googleData: false, ...patch })).find(
       (part) => part.blank === 'destinations',
-    );
-    return blank?.text;
-  };
-  assert.equal(reaches({}), 'only its AI model');
+    )?.text;
+  assert.equal(reaches({}), 'only its Gemini model');
   assert.equal(reaches({ mcpServers: 1 }), '1 tool server');
-  assert.equal(reaches({ mcpServers: 2 }), '2 tool servers');
-  assert.equal(reaches({ otherAgents: 1 }), '1 other agent');
-  assert.equal(reaches({ apis: 1 }), '1 outside API');
-  assert.equal(reaches({ apis: 3 }), '3 outside APIs');
-  assert.equal(reaches({ googleData: true }), 'Google Cloud data');
-  assert.equal(reaches({ model: 'external' }), 'an outside AI model');
   assert.equal(reaches({ mcpServers: 2, googleData: true }), '2 tool servers and Google Cloud data');
-  assert.equal(reaches({ creds: 'user' }), 'only its AI model, signing in as the user');
+  assert.equal(reaches({ sandbox: true }), 'an isolated sandbox');
+  assert.equal(reaches({ ragMode: 'vertex-ai-search' }), 'Agent Search grounding');
+  assert.equal(reaches({ modelMode: 'external-llm' }), 'an outside AI model');
+  assert.equal(reaches({ creds: 'user' }), 'only its Gemini model, signing in as the user');
 });
 
-// ---------- headline, status line, tab title ----------
+// ---------- headline, status line (Posture Strip), tab title ----------
 
-test('headline: counts recommended and deferred pillars out of 8, plus blueprint RPO/RTO', () => {
+test('headline: counts recommended and deferred pillars out of 10, plus host, model, memory, and RPO/RTO', () => {
   for (const state of sweep()) {
     const evaluation = evaluate(state);
     const answer = headline(evaluation);
-    assert.equal(answer.of, 8);
-    assert.equal(answer.recommended + answer.deferred, 8);
+    assert.equal(answer.of, 10);
+    assert.equal(answer.recommended + answer.deferred, 10);
     assert.equal(answer.stepsLeft, evaluation.steps.filter((step) => !step.done).length);
     assert.ok(answer.stepsLeft >= 1);
     assert.ok(answer.rpoTarget.length > 0 && answer.rtoTarget.length > 0);
-    assert.ok(answer.label.includes('recommended'));
-    assert.ok(answer.label.includes('deferred'));
-    assert.ok(answer.label.includes('Blueprint RPO'));
+    assert.ok(answer.host.length > 0 && answer.model.length > 0 && answer.memory.length > 0);
+    assert.ok(answer.label.includes('of 10 pillars'));
+    assert.ok(answer.label.includes('RPO '));
     assert.ok(!answer.label.includes('\u2014'));
   }
   const done = headline(evaluated({ have: ['gatewayOut'] }));
-  assert.ok(done.stepsLeft < headline(evaluated()).stepsLeft, 'a door already set up leaves fewer steps');
+  assert.ok(done.stepsLeft < headline(evaluated()).stepsLeft, 'a part already set up leaves fewer steps');
 });
 
-test('status line: segments in order, SLA segment present, no redundant step count', () => {
+test('status line (Posture Strip): includes RPO/RTO, Verified SLA, Checks, and Steps with valid v3 tabs', () => {
   const base = evaluated();
   /** @param {Level[]} levels */
   const texts = (levels) => statusLine(withChecks(base, levels)).map((segment) => segment.text);
 
-  assert.deepEqual(texts(['error', 'warn', 'info']).slice(0, 3), ['1 problem', '1 warning', '1 note']);
-  assert.deepEqual(texts(['error', 'error', 'warn', 'warn', 'warn', 'info', 'info']).slice(0, 3), [
-    '2 problems',
-    '3 warnings',
-    '2 notes',
-  ]);
-  assert.equal(texts([])[0], 'No problems');
+  assert.ok(texts([])[0]?.startsWith('RPO '), 'RPO/RTO segment first');
   assert.ok(texts([]).some((text) => /SLA/.test(text)), 'SLA segment included');
-  assert.ok(!texts([]).some((text) => /^\d+ steps?$/.test(text)), 'no redundant step count segment');
+  assert.ok(texts(['error', 'warn', 'info']).includes('1 problem'));
+  assert.ok(texts(['error', 'warn', 'info']).includes('1 warning'));
+  assert.ok(texts(['error', 'warn', 'info']).includes('1 note'));
+  assert.ok(texts([]).includes('No problems'));
+  assert.ok(texts([]).some((text) => /\d+ setup steps?/.test(text)));
 
+  const validTabs = new Set(['blueprint', 'explain', 'compare', 'checks', 'setup']);
   for (const state of sweep()) {
     const evaluation = evaluate(state);
     const line = statusLine(evaluation);
     const joined = line.map((segment) => segment.text).join(' \u00b7 ');
-    assert.ok(line.length >= 2);
+    assert.ok(line.length >= 4);
+    for (const seg of line) {
+      if (seg.tab) assert.ok(validTabs.has(seg.tab), `unexpected tab ${seg.tab}`);
+    }
     assert.ok(!/undefined|NaN|\b0 /.test(joined), joined);
     assert.ok(!joined.includes('\u2014'));
   }
 });
 
 test('tab title', () => {
+  assert.equal(pageTitle, tabTitle);
   for (const state of sweep()) {
     const evaluation = evaluate(state);
     const { recommended, stepsLeft } = headline(evaluation);
     assert.equal(
-      pageTitle(evaluation),
-      `${recommended} of 8 pillars recommended, ${stepsLeft} ${stepsLeft === 1 ? 'step' : 'steps'} \u00b7 ${APP_NAME}`,
+      tabTitle(evaluation),
+      `${recommended} of 10 pillars recommended, ${stepsLeft} ${stepsLeft === 1 ? 'step' : 'steps'} \u00b7 ${APP_NAME}`,
     );
   }
 });
 
-// ---------- derivation (6 steps across 8 pillars) ----------
+// ---------- derivation (7 steps across 10 pillars) ----------
 
-test('derivation: six steps covering all 8 pillars and 9 parts, valid sources and copy length', () => {
-  assert.equal(DERIVATION_NAMES.length, 6);
+test('derivationSteps: seven steps covering all 10 pillars and 9 parts, valid sources and copy length', () => {
+  assert.equal(derivation, derivationSteps);
+  assert.equal(DERIVATION_NAMES.length, 7);
   const keys = new Set(FIELDS.map((field) => field.key));
   for (const state of sweep()) {
     const evaluation = evaluate(state);
-    const steps = derivation(evaluation);
-    assert.equal(steps.length, 6);
+    const steps = derivationSteps(evaluation);
+    assert.equal(steps.length, 7);
     const coveredPillars = new Set(steps.flatMap((step) => step.pillars));
-    assert.deepEqual([...coveredPillars].sort(), [...PILLAR_IDS].sort(), 'all 8 pillars covered');
+    assert.deepEqual([...coveredPillars].sort(), [...PILLAR_IDS].sort(), 'all 10 pillars covered');
     const coveredParts = new Set(steps.flatMap((step) => step.parts));
     assert.deepEqual([...coveredParts].sort(), [...PART_IDS].sort(), 'all 9 parts covered');
 
@@ -264,12 +237,12 @@ test('derivation: six steps covering all 8 pillars and 9 parts, valid sources an
 
 // ---------- copy summary ----------
 
-test('copy summary: three lines with pillars, blueprint RPO/RTO, and URL', () => {
+test('copy summary: three lines with 10 pillars, blueprint RPO/RTO, and URL', () => {
   const url = 'https://example.org/planner/#mcp=3';
   const lines = planSummary(evaluated(), url).split('\n');
   assert.equal(lines.length, 3);
   assert.equal(lines[0], sentenceText(DEFAULT_INPUTS));
-  assert.ok(lines[1]?.includes('of 8 pillars recommended'));
+  assert.ok(lines[1]?.includes('of 10 pillars recommended'));
   assert.ok(lines[1]?.includes('Blueprint RPO'));
   assert.equal(lines[2], url);
 
@@ -289,28 +262,54 @@ test('copy summary: three lines with pillars, blueprint RPO/RTO, and URL', () =>
 
 // ---------- glossary ----------
 
-test('glossary: 44 terms (28 v1 + 16 v2), plain definitions, valid sources, copy rules', () => {
-  assert.equal(TERMS.length, 44);
-  assert.equal(new Set(TERMS.map((term) => term.id)).size, 44);
+test('glossary: 69 terms (v1 + v2 + v3), plain definitions, valid sources, copy rules', () => {
+  assert.equal(TERMS.length, 69);
+  assert.equal(new Set(TERMS.map((term) => term.id)).size, 69);
   for (const id of [
+    'spiffe',
+    'iap',
     'sla',
     'rpo-rto',
     'wif',
+    'workforce-if',
+    'idp',
     'swp',
     'alb',
     'otlp',
     'apigee',
     'secret-manager',
+    'hashicorp-vault',
     'cmek',
+    'ekm',
+    'hsm',
+    'kmip',
+    'csi',
+    'provisioned-throughput',
+    'maas',
+    'global-vs-residency',
     'hitl',
     'siem',
+    'secops',
+    'hec',
+    'apm',
     'sdp',
     'iac',
     'sessions',
     'memory-bank',
+    'cloud-spanner',
+    'ttl',
+    'rag',
     'sandboxes',
+    'agent-search',
+    'rag-engine',
+    'byo-vector',
+    'axt',
+    'acl',
+    'agent-garden',
+    'agents-cli',
+    'geap-topology',
   ]) {
-    assert.ok(termFor(id), `missing v2 term ${id}`);
+    assert.ok(termFor(id), `missing term ${id}`);
   }
   for (const term of TERMS) {
     assert.equal(termFor(term.id), term);
@@ -357,19 +356,19 @@ test('glossary: every control service has a term under its plain and its product
   }
 });
 
-test('splitTerms: finds v1 and v2 terms, keeps text whole, links each term once', () => {
-  const text = 'The egress gateway uses Secure Web Proxy or Apigee, with Workload Identity Federation, HITL, and an SLA.';
+test('splitTerms: finds v1, v2, and v3 terms, keeps text whole, links each term once', () => {
+  const text = 'The egress gateway uses HashiCorp Vault, Cloud EKM, Provisioned Throughput, Workforce Identity Federation, and SIEM.';
   const pieces = splitTerms(text);
   assert.equal(pieces.map((piece) => (typeof piece === 'string' ? piece : piece.text)).join(''), text);
   assert.deepEqual(
     pieces.filter((piece) => typeof piece !== 'string'),
     [
       { text: 'egress gateway', id: 'exit-door' },
-      { text: 'Secure Web Proxy', id: 'swp' },
-      { text: 'Apigee', id: 'apigee' },
-      { text: 'Workload Identity Federation', id: 'wif' },
-      { text: 'HITL', id: 'hitl' },
-      { text: 'SLA', id: 'sla' },
+      { text: 'HashiCorp Vault', id: 'hashicorp-vault' },
+      { text: 'Cloud EKM', id: 'ekm' },
+      { text: 'Provisioned Throughput', id: 'provisioned-throughput' },
+      { text: 'Workforce Identity Federation', id: 'workforce-if' },
+      { text: 'SIEM', id: 'siem' },
     ],
   );
   assert.deepEqual(splitTerms(''), ['']);

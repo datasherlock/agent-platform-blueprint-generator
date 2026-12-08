@@ -2,7 +2,7 @@
 /** Terms in plain words: the links inside running text, and the card a link opens. */
 import { h, icon } from './dom.js';
 import { TERMS, splitTerms, termFor } from './glossary.js';
-import { PART_NAMES, VERDICT_WORDS, nodesOf, pillarOf } from './names.js';
+import { PART_NAMES, VERDICT_WORDS, nodesOf, pillarOfComponent } from './names.js';
 import { sourceList } from './sources-view.js';
 
 /**
@@ -142,7 +142,7 @@ export function createGlossary(dialogEl, actions) {
   const syncPart = () => {
     const part = termFor(shown)?.part;
     const node = part ? nodesOf(part)[0] : undefined;
-    const pillar = node ? pillarOf(node) : null;
+    const pillar = node && model ? pillarOfComponent(node, model.now.inputs) : null;
     partRow.hidden = !part || !pillar || !model;
     if (!part || !pillar || !model) return;
     const rec = model.now.pillars[pillar];

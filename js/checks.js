@@ -1,10 +1,10 @@
 // @ts-check
 /**
- * Checks on a v2 plan (SPEC-v2 section 8 + applicable v1 platform checks).
- * Every check carries its sources; where a fix exists, the first fix removes the check (A15).
+ * Checks on a v3 plan (SPEC-v3 section 6 + applicable v1/v2 platform checks).
+ * Every check carries its sources; where a fix exists, the first fix removes that exact check (A15).
  */
 import { pillarOverrideKey } from './fields.js';
-import { PART_IN_SENTENCE, PART_NAMES, PRODUCT, STAGE_WORDS, capitalize, count, hostShort, nodesOf } from './names.js';
+import { PART_IN_SENTENCE, PART_NAMES, PRODUCT, STAGE_WORDS, capitalize, count, hostShort, nodesOf, pillarOfComponent } from './names.js';
 import { REGION_LISTS, availability, fallbackRegion, requirements } from './engine.js';
 
 /**
@@ -22,10 +22,18 @@ import { REGION_LISTS, availability, fallbackRegion, requirements } from './engi
 /** Every check id family (the prefix before a colon). */
 export const CHECK_IDS = Object.freeze([
   'cmek-multiregion-conflict',
+  'model-global-residency-conflict',
+  'ekm-partner-constraint',
   'missing-dependency',
   'dependency-blocked',
   'ge-needs-runtime',
   'rt-tier1-sla-gap',
+  'eu-uk-ch-residency-exclusion',
+  'memory-region-excluded',
+  'memory-cmek-global-conflict',
+  'memory-residency-ml-processing',
+  'eval-telemetry-prerequisite',
+  'sandbox-egress-no-allowlist',
   'gateway-region-excluded',
   'armor-region-unavailable',
   'cloudrun-default-sa-risk',
@@ -36,6 +44,9 @@ export const CHECK_IDS = Object.freeze([
   'action-rule-limits',
   'door-needs-rebuild',
   'ge-a2a-only',
+  'rollback-binding-trap',
+  'session-data-governance',
+  'multi-region-runtime-gw-mismatch',
   'non-adk-auth-fallback',
   'non-adk-guardrails-fallback',
   'gateway-preview-host',
@@ -58,14 +69,20 @@ export const CHECK_IDS = Object.freeze([
   'hipaa-coverage',
   'residency',
   'private-interface-conflict',
-  'rollback-binding-trap',
-  'session-data-governance',
   'no-token-budget',
   'production-quota-cliffs',
   'byoc-root-ca',
-  'multi-region-runtime-gw-mismatch',
   'llamaindex-preview',
   'deferred-scheduling-placement',
+  'model-multiregion-psc',
+  'claude-entitlement-note',
+  'hcv-not-documented-geap',
+  'workforce-quota-vs-wif',
+  'cloudrun-mcp-auth-note',
+  'rag-engine-no-residency-error',
+  'rag-engine-region-allowlist',
+  'rag-acl-confused-deputy',
+  'google-search-no-private-data',
 ]);
 
 /** @type {Record<Level, number>} */
@@ -76,8 +93,8 @@ const lower = (/** @type {PartId} */ part) => PART_NAMES[part].plain.toLowerCase
 
 /** @param {PartId} part @returns {PillarId} */
 function pillarForPart(part) {
-  const node = nodesOf(part)[0];
-  return /** @type {PillarId} */ (node ?? 'gateway');
+  const comp = nodesOf(part)[0];
+  return comp ? pillarOfComponent(comp) : 'gateway';
 }
 
 /** @param {PartId} part @returns {Partial<Inputs>} */
@@ -100,10 +117,12 @@ export function buildChecks(plan, _steps) {
   const sensitive = inputs.sensitivity === 'personal' || inputs.sensitivity === 'regulated';
   const exposed = sensitive || inputs.untrusted;
   const aDoor = d.gatewayIn.included || d.gatewayOut.included;
+  const hasOwnKeys = inputs.encryption !== 'google-managed';
 
   const gwExcluded = REGION_LISTS.find((r) => r.rule === 'A-REG-GW')?.regions ?? [];
   const armRegions = REGION_LISTS.find((r) => r.rule === 'A-REG-ARM')?.regions ?? [];
   const govRegions = REGION_LISTS.find((r) => r.rule === 'A-REG-GOV')?.regions ?? [];
+  const memExcluded = REGION_LISTS.find((r) => r.rule === 'A-REG-MEM')?.regions ?? [];
 
   const gwVerdict = pillars.gateway.verdict;
   const gwOpt = gwVerdict === 'recommended' ? pillars.gateway.selectedOption.id : 'defer';
@@ -131,18 +150,48 @@ export function buildChecks(plan, _steps) {
     checks.push(check);
   };
 
-  // ---- v2 Errors ------------------------------------------------------------------------------------------
+  // ---- v3 Errors ------------------------------------------------------------------------------------------
 
-  if (inputs.cmek && onRuntime && plan.multiRegionActive) {
+  if (hasOwnKeys && onRuntime && plan.multiRegionActive) {
+      add(
+        'error',
+        'cmek-multiregion-conflict',
+        'Customer-Managed Encryption Keys (CMEK) cannot be used with multi-regional Agent Runtime',
+        'Customer-Managed Encryption Keys (CMEK) and External Key Manager (EKM) keys are unsupported on multi-regional Agent Runtime and deployed Sessions.',
+        ['cmek-no-multiregion-runtime', 'ses-cmek-deployed-single-region', 'mem-region-encryption-fixed'],
+        undefined,
+        'resilience',
+        [
+          { label: 'Use single region for encryption keys', patch: { multiRegion: 'single' } },
+          { label: 'Move to Cloud Run', patch: { host: 'cloudrun' } },
+          { label: 'Use Google-managed encryption', patch: { encryption: 'google-managed' } },
+        ],
+      );
+  }
+
+  if (inputs.modelMode === 'gemini-global' && (inputs.dataResidency || inputs.vpcsc || inputs.sensitivity === 'regulated')) {
     add(
       'error',
-      'cmek-multiregion-conflict',
-      'Customer-Managed Encryption Keys (CMEK) cannot be used with multi-regional Agent Runtime',
-      'Customer-Managed Encryption Keys (CMEK) are unsupported on multi-regional endpoints and cannot be changed after deployment.',
-      ['cmek-no-multiregion-runtime', 'rt-cmek-immutable'],
+      'model-global-residency-conflict',
+      'Gemini Global Endpoint violates data residency and perimeter guarantees',
+      'Requests sent to the global endpoint may run in any Google Cloud location worldwide with no data residency guarantees.',
+      ['mod-global-availability', 'mod-global-no-residency'],
       undefined,
-      'resilience',
-      [{ label: 'Use single region for encryption keys', patch: { multiRegion: 'single' } }],
+      'model',
+      [{ label: 'Switch to Gemini Regional endpoint', patch: { modelMode: 'gemini-payg' } }],
+    );
+  }
+
+  if (inputs.encryption === 'ekm' && inputs.secretsStack === 'hashicorp-vault') {
+    add(
+      'error',
+      'ekm-partner-constraint:hcv',
+      'HashiCorp Vault is not a supported Cloud EKM partner',
+      'Supported Cloud External Key Manager (EKM) partners are Fortanix, Futurex, and Thales only. HashiCorp Vault cannot act as Cloud EKM.',
+      ['kms-ekm-partners', 'c-byo-hcv'],
+      undefined,
+      'secrets',
+      [{ label: 'Use GCP Native secrets', patch: { secretsStack: 'gcp-native' } }],
     );
   }
 
@@ -203,18 +252,117 @@ export function buildChecks(plan, _steps) {
     );
   }
 
-  // ---- v2 Warnings ----------------------------------------------------------------------------------------
+  // ---- v3 Warnings ----------------------------------------------------------------------------------------
 
   if (inputs.criticality === 'tier1' && onRuntime) {
     add(
       'warn',
       'rt-tier1-sla-gap',
       'Agent Runtime has no published SLA or documented cross-region DR',
-      'Neither Agent Runtime nor Agent Gateway lists a published Service Level Agreement (SLA) or automated cross-region Disaster Recovery (DR). Dual single-region deployments behind Apigee or Global Load Balancing provide customer-engineered failover.',
+      'Neither Agent Runtime nor Agent Gateway lists a published Service Level Agreement (SLA) or automated cross-region Disaster Recovery (DR). Pair dual single-region deployments behind Apigee or Global Load Balancing.',
       ['ha-vertex-sla-covered', 'c-rt-no-dr-docs', 'gw-same-region'],
       undefined,
       'resilience',
       [{ label: 'Move to Cloud Run (99.95% uptime)', patch: { host: 'cloudrun' } }],
+    );
+  }
+
+  if (
+    ['europe-west2', 'europe-west6'].includes(inputs.region) &&
+    (inputs.dataResidency || inputs.modelMode === 'gemini-pt' || (onRuntime && plan.multiRegionActive))
+  ) {
+    add(
+      'warn',
+      'eu-uk-ch-residency-exclusion',
+      'The EU multi-region excludes the United Kingdom and Switzerland',
+      'Jurisdictional eu multi-region processing keeps workloads inside EU member states, excluding europe-west2 (London) and europe-west6 (Zurich).',
+      ['mod-multiregion-residency'],
+      undefined,
+      'model',
+      [{ label: 'Move to europe-west4 (EU)', patch: { region: 'europe-west4' } }],
+    );
+  }
+
+  if (inputs.encryption === 'ekm') {
+    add(
+      'warn',
+      'ekm-partner-constraint',
+      'Cloud EKM supports listed services and specific partners only',
+      'Cloud External Key Manager (EKM) works with Fortanix, Futurex, or Thales across explicitly listed services; Agent Gateway and Cloud Armor stay Google-managed.',
+      ['kms-ekm-partners', 'kms-ekm-services'],
+      undefined,
+      'secrets',
+    );
+  }
+
+  if (inputs.memoryMode === 'memory-bank' && memExcluded.includes(inputs.region)) {
+    const to = inputs.region === 'asia-southeast2' || inputs.region === 'australia-southeast2' ? 'asia-southeast1' : 'northamerica-northeast1';
+    add(
+      'warn',
+      'memory-region-excluded',
+      `Memory Bank is not available in ${inputs.region}`,
+      'Memory Bank excludes asia-southeast2, australia-southeast2, and northamerica-northeast2; move to a supported single region or us/eu multi-region.',
+      ['loc-memory-excluded', 'mem-multiregion-pair'],
+      undefined,
+      'memory',
+      [{ label: `Move to ${to}`, patch: { region: to } }],
+    );
+  }
+
+  if ((inputs.memoryMode === 'sessions' || inputs.memoryMode === 'memory-bank') && !onRuntime && hasOwnKeys) {
+    add(
+      'warn',
+      'memory-cmek-global-conflict',
+      'Standalone Sessions and Memory Bank disallow CMEK on global',
+      'Customer-Managed Encryption Keys (CMEK) work in single regions or us/eu multi-regions, never on the global endpoint, and keys are fixed at creation.',
+      ['cmek-no-global', 'ses-cmek-no-global', 'mem-cmek-no-global', 'mem-region-encryption-fixed'],
+      undefined,
+      'memory',
+    );
+  }
+
+  const inUsOrEu = inputs.region.startsWith('us-') || (inputs.region.startsWith('europe-') && !['europe-west2', 'europe-west6'].includes(inputs.region));
+  if (inputs.memoryMode === 'memory-bank' && inputs.dataResidency && !inUsOrEu) {
+    add(
+      'warn',
+      'memory-residency-ml-processing',
+      'Memory Bank generation can fall back to global Gemini outside US/EU',
+      'Memories are stored in your chosen location, but outside us and eu default memory generation runs on global Gemini endpoints.',
+      ['mem-ml-processing-global', 'mem-gen-endpoint-global'],
+      undefined,
+      'memory',
+      [
+        { label: 'Use regional Sessions only', patch: { memoryMode: 'sessions' } },
+        { label: 'Use Cloud Spanner / Firestore', patch: { memoryMode: 'external-dr' } },
+      ],
+    );
+  }
+
+  if (inputs.evalMode !== 'manual') {
+    const adkText =
+      inputs.framework === 'adk'
+        ? 'ADK agents require OTEL_SEMCONV_STABILITY_OPT_IN and OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT set to EVENT_ONLY (never true) with user consent.'
+        : 'Non-ADK evaluations require OpenTelemetry Protocol (OTLP) export to telemetry.googleapis.com with EVENT_ONLY prompt capture and user consent, even alongside external Security Information and Event Management (SIEM).';
+    add(
+      'warn',
+      'eval-telemetry-prerequisite',
+      'Evaluations require OpenTelemetry trace and prompt-capture settings',
+      adkText,
+      ['eval-telemetry-required', 'eval-adk-env', 'alt-obs-otlp-endpoint', 'obs-env-not-true', 'obs-consent'],
+      'telemetry',
+      'eval',
+    );
+  }
+
+  if (inputs.sandbox) {
+    add(
+      'warn',
+      'sandbox-egress-no-allowlist',
+      'Agent Sandbox has no inherited identity or native domain allowlist',
+      'Sandboxes run in a Google-managed project without your agent identity. Restricting outbound domains needs a Private Service Connect interface plus Cloud Network Address Translation (NAT) or firewall.',
+      ['sb-no-inherited-identity', 'sb-internet-needs-nat', 'sb-egress-via-psc'],
+      undefined,
+      'tools',
     );
   }
 
@@ -270,7 +418,7 @@ export function buildChecks(plan, _steps) {
     );
   }
 
-  if (guardOpt === 'guard-direct-armor' && inputs.model === 'google') {
+  if (guardOpt === 'guard-direct-armor' && inputs.modelMode !== 'external-llm') {
     add(
       'warn',
       'direct-armor-fail-open',
@@ -296,7 +444,7 @@ export function buildChecks(plan, _steps) {
     }
   }
 
-  if (d.armor.included && inputs.model === 'google') {
+  if (d.armor.included && inputs.modelMode !== 'external-llm') {
     add(
       'warn',
       'model-not-screened',
@@ -344,9 +492,93 @@ export function buildChecks(plan, _steps) {
     );
   }
 
+  if (aDoor && onRuntime) {
+    add(
+      'warn',
+      'rollback-binding-trap',
+      'Gateway binding permanently archives older Agent Runtime revisions',
+      'Changing the gateway binding archives earlier revisions permanently so they cannot serve again. New deny rules also do not cut open streams.',
+      ['gw-binding-archives-revisions', 'rt-rev-archive-final', 'gw-no-kill-streams'],
+      d.gatewayOut.included ? 'gatewayOut' : 'gatewayIn',
+      'gateway',
+    );
+  }
+
+  if ((onRuntime || inputs.memoryMode === 'sessions' || inputs.memoryMode === 'memory-bank') && (sensitive || inputs.hipaa)) {
+    add(
+      'warn',
+      'session-data-governance',
+      'Sessions keep transcripts for 365 days by default',
+      'Sessions persist for 365 days unless set otherwise, and listing sessions ignores IAM conditions. Shorten expiry at creation and lock down viewer roles.',
+      ['ses-ttl-default', 'rt-own-sessions-only', 'ses-iam-list-unconditional', 'ses-delete-cascade'],
+      undefined,
+      'memory',
+    );
+  }
+
+  if (onRuntime && plan.multiRegionActive) {
+    add(
+      'warn',
+      'multi-region-runtime-gw-mismatch',
+      'Multi-regional Agent Runtime does not span a single Agent Gateway',
+      'Agent Runtime offers multi-regional endpoints, while Agent Gateway stays single-region with no documented Disaster Recovery (DR). Deploy paired regional stacks behind an active router.',
+      ['ha-rt-multiregion-endpoints', 'gw-same-region', 'c-rt-no-dr-docs'],
+      'gatewayOut',
+      'resilience',
+    );
+  }
+
   // ---- Notes ----------------------------------------------------------------------------------------------
 
-  if (inputs.framework !== 'adk' && inputs.creds !== 'none' && onRuntime) {
+  if (inputs.privateDest && (inputs.modelMode === 'gemini-pt' || (onRuntime && plan.multiRegionActive))) {
+    add(
+      'info',
+      'model-multiregion-psc',
+      'Multi-region endpoints require Private Service Connect (PSC)',
+      'Private Google Access does not reach us or eu multi-region model or Runtime endpoints. Configure Private Service Connect for private VPC traffic.',
+      ['mod-multiregion-psc', 'ha-rt-multiregion-endpoints'],
+      undefined,
+      'model',
+    );
+  }
+
+  if (inputs.modelMode === 'model-garden-3p') {
+    add(
+      'info',
+      'claude-entitlement-note',
+      'Partner models require Marketplace entitlements and org allowlisting',
+      'Model Garden third-party Model as a Service (MaaS) enablement is project-specific through Cloud Marketplace. Use Model Garden organization policies to restrict allowed models.',
+      ['mod-claude-maas', 'mod-claude-entitlement', 'mod-garden-org-policy'],
+      undefined,
+      'model',
+    );
+  }
+
+  if (inputs.secretsStack === 'hashicorp-vault') {
+    add(
+      'info',
+      'hcv-not-documented-geap',
+      'HashiCorp Vault requires customer-engineered integration and egress allowlisting',
+      'Google Cloud docs list no native HashiCorp Vault (HCV) wiring for Agent Runtime or Auth Manager. Authenticate via IAM and allowlist the Vault endpoint.',
+      ['c-byo-hcv', 'gw-egress-default-deny'],
+      undefined,
+      'secrets',
+    );
+  }
+
+  if (inputs.idpStack === 'byo-idp') {
+    add(
+      'info',
+      'workforce-quota-vs-wif',
+      'Separate human SSO (1,000 req/min/org) from workload federation',
+      'Workforce Identity Federation handles Okta or Entra ID human Single Sign-On (SSO) up to 1,000 req/min per org; automated agents use Workload Identity Federation (WIF).',
+      ['byo-idp-workforce', 'byo-idp-workforce-vs-workload', 'alt-id-wif-external'],
+      undefined,
+      'identity',
+    );
+  }
+
+  if (inputs.framework !== 'adk' && inputs.creds !== 'none' && onRuntime && inputs.secretsStack === 'gcp-native') {
     add(
       'info',
       'non-adk-auth-fallback',
@@ -354,7 +586,7 @@ export function buildChecks(plan, _steps) {
       'Agent Identity auth manager applies only to ADK agents (version 1.29.0 or later), so Secret Manager holds outside keys.',
       ['am-adk-version', 'alt-sec-secret-manager'],
       undefined,
-      'identity',
+      'secrets',
     );
   }
 
@@ -453,7 +685,7 @@ export function buildChecks(plan, _steps) {
       'Outside services are always listed by hand. Default quota is 100 of each kind per project.',
       ['reg-endpoints-manual', 'reg-quota-100'],
       'registry',
-      'catalog',
+      'tools',
     );
   }
 
@@ -505,7 +737,7 @@ export function buildChecks(plan, _steps) {
       'Your front-end shows the consent prompt and handles the return.',
       ['am-3lo-frontend', 'am-3lo-consent'],
       'auth',
-      'identity',
+      'secrets',
     );
   }
 
@@ -517,24 +749,41 @@ export function buildChecks(plan, _steps) {
       "`global` does not work for the vault. Google's own tool servers are listed only in `global`.",
       ['am-same-region', 'am-no-global', 'reg-google-mcp-global'],
       'auth',
-      'identity',
+      'secrets',
     );
   }
 
-  if (inputs.model === 'external') {
-    add('info', 'outside-model', 'An outside AI model is one more destination', 'List it and allow it like any outside service.', ['gw-llm-access', 'apigee-when'], 'gatewayOut', 'gateway');
+  if (inputs.modelMode === 'external-llm') {
+    add('info', 'outside-model', 'An outside AI model is one more destination', 'List it and allow it like any outside service.', ['gw-llm-access', 'apigee-when'], 'gatewayOut', 'model');
   }
 
   if (inputs.callers === 'ge') {
-    add(
-      'info',
-      'ge-region',
-      `The region must match the ${PRODUCT.ge} app`,
-      'A `us` app takes agents from `us-` regions, an `eu` app from `europe-` regions.',
-      ['ge-location-match'],
-      undefined,
-      'deploy',
-    );
+    const geRegionMatches = inputs.region.startsWith('us-') || inputs.region.startsWith('europe-');
+    if (geRegionMatches) {
+      add(
+        'info',
+        'ge-region',
+        `The region must match the ${PRODUCT.ge} app`,
+        'A `us` app takes agents from `us-` regions, an `eu` app from `europe-` regions.',
+        ['ge-location-match'],
+        undefined,
+        'deploy',
+      );
+    } else {
+      add(
+        'warn',
+        'ge-region:mismatch',
+        `Move out of ${inputs.region} to match ${PRODUCT.ge}`,
+        `A \`us\` ${PRODUCT.ge} app connects to \`us-\` agents and an \`eu\` app to \`europe-\` agents.`,
+        ['ge-location-match'],
+        undefined,
+        'deploy',
+        [
+          { label: 'Move to us-central1', patch: { region: 'us-central1' } },
+          { label: 'Move to europe-west4', patch: { region: 'europe-west4' } },
+        ],
+      );
+    }
     if (sensitive) {
       add(
         'info',
@@ -559,21 +808,30 @@ export function buildChecks(plan, _steps) {
         ...(d.gatewayOut.included ? /** @type {SourceId[]} */ (['gwn-vpcsc-all-traffic']) : []),
         ...(d.governance.included ? /** @type {SourceId[]} */ (['gov-vpcsc-preview']) : []),
         ...(onRuntime ? /** @type {SourceId[]} */ (['rt-max-instances-vpcsc']) : []),
+        ...(inputs.ragMode === 'vertex-ai-search' ? /** @type {SourceId[]} */ (['rag-search-vpcsc']) : []),
+        ...(inputs.ragMode === 'rag-engine' ? /** @type {SourceId[]} */ (['rag-security-controls']) : []),
       ],
       undefined,
       'resilience',
     );
   }
 
-  if (inputs.cmek) {
+  if (hasOwnKeys) {
     add(
       'info',
       'own-keys',
       'The encryption key is chosen at creation and cannot be changed',
-      `On ${PRODUCT.runtime}, the encryption key is chosen at creation and cannot be changed; single-region endpoints only. Other hosts' key settings are not in this guide.`,
-      ['rt-cmek-at-create', 'rt-cmek-immutable', 'cmek-no-multiregion-runtime'],
+      `On ${PRODUCT.runtime} and Memory Bank, keys are fixed at creation for single regions. Cloud Key Management Service (KMS) provides >=99.99% Service Level Agreement (SLA).${inputs.ragMode === 'rag-engine' ? ' Retrieval-Augmented Generation (RAG) Engine keys lock at corpus creation on RagManagedDb only.' : ''}`,
+      [
+        'rt-cmek-at-create',
+        'rt-cmek-immutable',
+        'cmek-no-multiregion-runtime',
+        'kms-sla',
+        'mem-region-encryption-fixed',
+        ...(inputs.ragMode === 'rag-engine' ? /** @type {SourceId[]} */ (['rag-cmek-limitations']) : []),
+      ],
       undefined,
-      'resilience',
+      'secrets',
     );
   }
 
@@ -589,7 +847,7 @@ export function buildChecks(plan, _steps) {
     );
   }
 
-  if (inputs.sensitivity === 'regulated' && d.governance.included) {
+  if ((inputs.sensitivity === 'regulated' || inputs.dataResidency) && d.governance.included) {
     add('info', 'residency', 'Action rules are judged outside your region', 'Evaluation runs in the US or EU multi-region.', ['gov-ml-processing'], 'governance', 'guardrails');
   }
 
@@ -602,32 +860,6 @@ export function buildChecks(plan, _steps) {
       ['net-psc-gateway-conflict'],
       'gatewayOut',
       'gateway',
-    );
-  }
-
-  // ---- Senior Principal Architect polish checks (#133) ---------------------------------------------------
-
-  if (aDoor && onRuntime) {
-    add(
-      'warn',
-      'rollback-binding-trap',
-      'Gateway binding permanently archives older Agent Runtime revisions',
-      'Changing the gateway binding archives earlier revisions permanently so they cannot serve again. New deny rules also do not cut open streams.',
-      ['gw-binding-archives-revisions', 'rt-rev-archive-final', 'gw-no-kill-streams'],
-      d.gatewayOut.included ? 'gatewayOut' : 'gatewayIn',
-      'gateway',
-    );
-  }
-
-  if (onRuntime && (sensitive || inputs.hipaa)) {
-    add(
-      'warn',
-      'session-data-governance',
-      'Agent Runtime sessions keep transcripts for 365 days by default',
-      'Sessions persist for 365 days unless set otherwise, and listing sessions ignores IAM conditions. Shorten expiry at creation and lock down viewer roles.',
-      ['ses-ttl-default', 'rt-own-sessions-only', 'ses-iam-list-unconditional', 'ses-delete-cascade'],
-      undefined,
-      'deploy',
     );
   }
 
@@ -675,18 +907,6 @@ export function buildChecks(plan, _steps) {
     );
   }
 
-  if (onRuntime && plan.multiRegionActive) {
-    add(
-      'warn',
-      'multi-region-runtime-gw-mismatch',
-      'Multi-regional Agent Runtime does not span a single Agent Gateway',
-      'Agent Runtime offers multi-regional endpoints, while Agent Gateway stays single-region with no documented Disaster Recovery (DR). Deploy paired regional stacks behind an active router.',
-      ['ha-rt-multiregion-endpoints', 'gw-same-region', 'c-rt-no-dr-docs'],
-      'gatewayOut',
-      'resilience',
-    );
-  }
-
   if (inputs.framework === 'llamaindex' && onRuntime) {
     add(
       'info',
@@ -711,17 +931,96 @@ export function buildChecks(plan, _steps) {
     );
   }
 
+  if (inputs.mcpServers > 0) {
+    add(
+      'info',
+      'cloudrun-mcp-auth-note',
+      'Cloud Run MCP auth differs for IAP versus native IAM',
+      'Identity-Aware Proxy (IAP) Model Context Protocol (MCP) servers need IAP User and Run Invoker roles. Non-IAP servers need Service Account Impersonation for Secure Production Identity Framework for Everyone (SPIFFE) tokens.',
+      ['iam-iap-mcp-user', 'iam-iap-run-invoker', 'reg-cmd-cloud-run-mcp-flag', 'c-cloudrun-mcp-sa-impersonation'],
+      undefined,
+      'tools',
+    );
+  }
+
+  if (inputs.ragMode === 'rag-engine' && inputs.dataResidency) {
+    add(
+      'error',
+      'rag-engine-no-residency-error',
+      'RAG Engine does not support Data Residency or Access Transparency',
+      'Vertex AI Retrieval-Augmented Generation (RAG) Engine excludes Data Residency and Access Transparency (AXT). Choose Agent Search or a bring-your-own vector store for regional residency.',
+      ['rag-security-controls', 'rag-search-locations'],
+      undefined,
+      'tools',
+      [
+        { label: 'Use Agent Search (us/eu residency)', patch: { ragMode: 'vertex-ai-search' } },
+        { label: 'Use BYO Vector Store (AlloyDB / Spanner)', patch: { ragMode: 'byo-vector' } },
+      ],
+    );
+  }
+
+  if (inputs.ragMode === 'rag-engine' && !['europe-west3', 'europe-west4'].includes(inputs.region)) {
+    const allowlistRegions = ['us-central1', 'us-east1', 'us-east4', 'europe-west1'];
+    const isAllowlist = allowlistRegions.includes(inputs.region);
+    add(
+      'warn',
+      'rag-engine-region-allowlist',
+      isAllowlist ? `RAG Engine requires allowlist approval in ${inputs.region}` : `RAG Engine is Preview in ${inputs.region}`,
+      isAllowlist
+        ? `New projects need allowlist access for Retrieval-Augmented Generation (RAG) Engine in ${inputs.region}. Switch to europe-west4 for GA without an allowlist.`
+        : `Retrieval-Augmented Generation (RAG) Engine is generally available without an allowlist in europe-west3 and europe-west4.`,
+      ['rag-regions-allowlist', 'rag-overview'],
+      undefined,
+      'tools',
+      [{ label: 'Move to europe-west4 (GA, no allowlist)', patch: { region: 'europe-west4' } }],
+    );
+  }
+
+  if (
+    inputs.ragMode !== 'none' &&
+    inputs.ragMode !== 'google-search' &&
+    (inputs.sensitivity === 'personal' || inputs.sensitivity === 'regulated' || inputs.creds === 'user' || inputs.idpStack === 'byo-idp')
+  ) {
+    add(
+      'warn',
+      'rag-acl-confused-deputy',
+      'Enforce document access controls in Search and RAG to avoid data leaks',
+      'Without per-user Access Control List (ACL) or row-level filtering, Retrieval-Augmented Generation (RAG) can leak restricted documents across callers. Agent Search data source access control is Preview.',
+      ['rag-search-acl', 'rag-byo-alloydb-pgvector', 'rag-byo-spanner-vector'],
+      undefined,
+      'tools',
+    );
+  }
+
+  if (inputs.ragMode === 'google-search' && (inputs.googleData || inputs.sensitivity === 'personal' || inputs.sensitivity === 'regulated')) {
+    add(
+      'warn',
+      'google-search-no-private-data',
+      'Grounding with Google Search covers public web pages only',
+      'Grounding with Google Search never indexes private Google Cloud buckets, BigQuery tables, or internal records. Switch to Agent Search or Retrieval-Augmented Generation (RAG) Engine for private corpora.',
+      ['rag-search-google-grounding', 'rag-search-grounding'],
+      undefined,
+      'tools',
+      [
+        { label: 'Switch to Agent Search', patch: { ragMode: 'vertex-ai-search' } },
+        { label: 'Switch to Retrieval-Augmented Generation (RAG) Engine', patch: { ragMode: 'rag-engine' } },
+      ],
+    );
+  }
+
   return checks.map((check, i) => ({ check, i })).sort((a, b) => LEVEL_ORDER[a.check.level] - LEVEL_ORDER[b.check.level] || a.i - b.i).map(({ check }) => check);
 }
 
 /** @type {Record<PillarId, string>} */
 const PILLAR_SHORT_LABEL = {
   deploy: 'compute',
+  model: 'model',
   identity: 'identity',
+  secrets: 'secrets',
   gateway: 'gateway',
   guardrails: 'guardrails',
+  memory: 'memory',
   tools: 'tools',
-  catalog: 'catalog',
-  observe: 'observability',
+  eval: 'eval',
   resilience: 'resilience',
 };

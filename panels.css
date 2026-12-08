@@ -241,7 +241,28 @@
   overflow-y: auto;
   overflow-x: hidden;
   overscroll-behavior: contain;
-  padding: 0 var(--s-4) var(--s-3);
+  scrollbar-width: thin;
+  scrollbar-color: var(--line) transparent;
+  padding: 0 var(--s-3) var(--s-3) var(--s-4);
+}
+#form-root .form::-webkit-scrollbar,
+#inspector-root .inspector-body::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+#form-root .form::-webkit-scrollbar-thumb,
+#inspector-root .inspector-body::-webkit-scrollbar-thumb {
+  background: var(--line);
+  border-radius: 999px;
+}
+#form-root .field.is-wide .seg {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  width: 100%;
+}
+#form-root .field.is-wide .seg-list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
 }
 #form-root .field,
 #form-root .field-row,
@@ -275,6 +296,9 @@
   color: var(--accent);
   font-size: 11px;
   font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
+  margin-left: auto;
 }
 #form-root .group-changed:empty {
   display: none;
@@ -308,6 +332,10 @@
   display: grid;
   gap: var(--s-1);
 }
+#form-root .field.is-coupled {
+  border-radius: var(--r-1);
+  background: var(--accent-bg);
+}
 #form-root .drawer-foot {
   padding: var(--s-2) var(--s-4);
   border-top: 1px solid var(--line);
@@ -326,23 +354,35 @@
   min-width: 0;
 }
 #inspector-root .inspector-head {
-  padding: var(--s-2) var(--s-3) 0;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: var(--s-2) var(--s-2) 0 var(--s-3);
+}
+#inspector-root .inspector-close {
+  flex: none;
+  width: 28px;
+  height: 28px;
 }
 #inspector-root .insp-tabs {
-  display: grid;
-  grid-template-columns: minmax(0, 0.85fr) minmax(0, 1.05fr) minmax(0, 1.25fr) minmax(0, 1.25fr) minmax(0, 0.95fr);
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
   gap: 2px;
   padding: 3px;
   border-radius: 999px;
   background: var(--surface-2);
 }
 #inspector-root .insp-tab {
+  flex: 1 1 auto;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 3px;
+  gap: 4px;
   height: 30px;
-  padding: 0 3px;
+  padding: 0 6px;
   border: 0;
   border-radius: 999px;
   background: none;
@@ -393,7 +433,9 @@
   overflow-y: auto;
   overflow-x: hidden;
   overscroll-behavior: contain;
-  padding: var(--s-3) var(--s-4) var(--s-4);
+  scrollbar-width: thin;
+  scrollbar-color: var(--line) transparent;
+  padding: var(--s-3) var(--s-3) var(--s-4) var(--s-4);
   font-size: var(--fs-2);
   line-height: var(--lh);
 }
@@ -565,15 +607,21 @@
   min-width: 0;
 }
 #inspector-root .pillar-top {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 4px 6px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 6px;
 }
 #inspector-root .pillar-name {
   font-size: var(--fs-2);
   font-weight: 500;
-  margin-right: auto;
+  line-height: 1.35;
+}
+#inspector-root .pillar-badges {
+  display: inline-flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 4px;
 }
 #inspector-root .pillar-verdict.is-recommended,
 #inspector-root .explain-verdict.is-recommended {
@@ -697,8 +745,9 @@
 #inspector-root .explain-tags {
   display: inline-flex;
   flex-wrap: wrap;
+  flex-basis: 100%;
   gap: var(--s-1);
-  margin-left: auto;
+  margin-left: 0;
 }
 #inspector-root .mark-plain {
   background: var(--tone-dest);
@@ -711,6 +760,24 @@
 }
 #inspector-root .explain-what {
   color: var(--text);
+}
+#inspector-root .explain-component-pillar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  padding: 6px 8px;
+  border-radius: var(--r-1);
+  background: var(--surface-2);
+  color: var(--text-2);
+  font-size: var(--fs-1);
+}
+#inspector-root .explain-component-pillar .link-button {
+  display: inline;
+}
+#inspector-root .explain-component-pillar[hidden],
+#inspector-root .explain-product[hidden] {
+  display: none;
 }
 #inspector-root .explain-attached,
 #inspector-root .explain-blocked {
@@ -1327,6 +1394,20 @@
   padding: var(--s-2);
   font-size: 11.5px;
 }
+#inspector-root .step-none-card {
+  display: grid;
+  gap: 4px;
+  margin: var(--s-1) 0;
+  padding: var(--s-2);
+  border: 1px solid var(--line);
+  border-radius: var(--r-1);
+  background: var(--surface-2);
+}
+#inspector-root .tag.is-guidance {
+  width: fit-content;
+  background: var(--info-bg);
+  color: var(--info);
+}
 #inspector-root .step-none,
 #inspector-root .step-terraform {
   margin: var(--s-1) 0;
@@ -1690,7 +1771,8 @@
 /* ---------- small screens ---------- */
 @media (max-width: 860px) {
   #form-root .drawer-pin,
-  #form-root .drawer-close {
+  #form-root .drawer-close,
+  #inspector-root .inspector-close {
     display: none;
   }
   #inspector-root .inspector-body {

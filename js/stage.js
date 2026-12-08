@@ -1,13 +1,12 @@
 // @ts-check
 /**
- * The live Layered Google Cloud Reference Architecture SVG and "Follow a request" walk-through.
- * Pure SVG primitives only (zero <foreignObject>) so client-side SVG/PNG export never taints.
- * Dynamically adapts topology: single-region layout (960x500) vs multi-region HA/DR expanded
- * architecture (1080x620) with Global Failover Tier, side-by-side Primary + Standby regions,
- * Global Control & Externalized Multi-Region State band, and numbered request-flow badges.
+ * Live Pan & Zoom Google Cloud Architecture Center SVG Stage (`js/stage.js`).
+ * - Pure declarative SVG (zero `<foreignObject>`), generous zero-clip typography.
+ * - Zero Ghost Boxes: any service not deployed or bypassed is omitted and wires route cleanly across open space.
+ * - Explicit Federated (SPIFFE / OIDC secretless) vs Brokered (Auth Manager / Secret Manager / HashiCorp Vault) flows.
+ * - Interactive `- | Fit | 100% | +` zoom bar, drag pan, Ctrl/Cmd+wheel zoom, and Present Mode exit chip.
  */
-import { h, icon, reducedMotion, setIcon, setText } from './dom.js';
-import { flash } from './flash.js';
+import { h, icon, setIcon, setText } from './dom.js';
 import {
   CALLER_WORDS,
   COVER_NAMES,
@@ -15,69 +14,72 @@ import {
   DEST_NODES,
   FRAMEWORK_SHORT,
   MARK_WORDS,
+  PILLAR_IDS,
   PILLAR_NAMES,
-  STAGE_WORDS,
-  VERDICT_WORDS,
   capitalize,
   hostShort,
-  nodesOf,
+  pillarOfComponent,
 } from './names.js';
 import { CHECKED_ON } from './sources.js';
 
 /**
  * @typedef {import('./types.js').Actions} Actions
- * @typedef {import('./types.js').Check} Check
+ * @typedef {import('./types.js').ComponentId} ComponentId
  * @typedef {import('./types.js').Destination} Destination
- * @typedef {import('./types.js').Hop} Hop
+ * @typedef {import('./types.js').Inputs} Inputs
+ * @typedef {import('./types.js').Mark} Mark
  * @typedef {import('./types.js').Model} Model
- * @typedef {import('./types.js').PartId} PartId
  * @typedef {import('./types.js').PillarId} PillarId
- * @typedef {import('./types.js').PillarRecommendation} PillarRecommendation
  * @typedef {import('./types.js').Plan} Plan
- * @typedef {import('./types.js').SvgNodeId} SvgNodeId
  * @typedef {import('./types.js').View} View
- * @typedef {View & { highlight: (node: SvgNodeId | null) => void, flash: (parts: PartId[]) => void, svgEl: () => SVGSVGElement }} StageView
+ * @typedef {View & {
+ *   highlight: (node: ComponentId | PillarId | null) => void,
+ *   flash: (nodes: (ComponentId | string)[]) => void,
+ *   svgEl: () => SVGSVGElement,
+ *   setZoom: (zoom: number) => void,
+ *   zoomFit: () => number,
+ *   zoomReset: () => void,
+ * }} StageView
  */
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
-const PLAY_MS = 2500;
 
-/** CSS class setting `--tone` and `--tone-bg` for each SVG node. */
-/** @type {Partial<Record<SvgNodeId, string>>} */
-const TONES = {
-  caller: 'tone-dest',
-  deploy: 'tone-agent',
-  resilience: 'tone-door',
+/** Category tone CSS classes mapped by PillarId. @type {Record<PillarId, string>} */
+const PILLAR_TONE = {
+  deploy: 'tone-deploy',
+  model: 'tone-model',
   identity: 'tone-identity',
-  gateway: 'tone-door',
-  guardrails: 'tone-armor',
-  tools: 'tone-access',
-  catalog: 'tone-registry',
-  observe: 'tone-telemetry',
+  secrets: 'tone-secrets',
+  gateway: 'tone-gateway',
+  guardrails: 'tone-guardrails',
+  memory: 'tone-memory',
+  tools: 'tone-tools',
+  eval: 'tone-eval',
+  resilience: 'tone-resilience',
 };
 
-/**
- * Self-contained SVG stylesheet using CSS tokens on screen; `diagram-export.js` resolves every
- * `var(--...)` into explicit literal values when exporting standalone SVG or PNG.
- */
+/** Self-contained SVG styles using theme CSS variables resolved at export time. */
 const SVG_CSS = `
+  .tone-deploy { --tone: var(--tone-deploy); --tone-bg: var(--tone-deploy-bg); }
+  .tone-model { --tone: var(--tone-model); --tone-bg: var(--tone-model-bg); }
   .tone-identity { --tone: var(--tone-identity); --tone-bg: var(--tone-identity-bg); }
-  .tone-door { --tone: var(--tone-door); --tone-bg: var(--tone-door-bg); }
-  .tone-registry { --tone: var(--tone-registry); --tone-bg: var(--tone-registry-bg); }
-  .tone-access { --tone: var(--tone-access); --tone-bg: var(--tone-access-bg); }
-  .tone-armor { --tone: var(--tone-armor); --tone-bg: var(--tone-armor-bg); }
-  .tone-governance { --tone: var(--tone-governance); --tone-bg: var(--tone-governance-bg); }
-  .tone-auth { --tone: var(--tone-auth); --tone-bg: var(--tone-auth-bg); }
-  .tone-telemetry { --tone: var(--tone-telemetry); --tone-bg: var(--tone-telemetry-bg); }
-  .tone-agent { --tone: var(--tone-agent); --tone-bg: var(--tone-agent-bg); }
+  .tone-secrets { --tone: var(--tone-secrets); --tone-bg: var(--tone-secrets-bg); }
+  .tone-gateway { --tone: var(--tone-gateway); --tone-bg: var(--tone-gateway-bg); }
+  .tone-guardrails { --tone: var(--tone-guardrails); --tone-bg: var(--tone-guardrails-bg); }
+  .tone-memory { --tone: var(--tone-memory); --tone-bg: var(--tone-memory-bg); }
+  .tone-tools { --tone: var(--tone-tools); --tone-bg: var(--tone-tools-bg); }
+  .tone-eval { --tone: var(--tone-eval); --tone-bg: var(--tone-eval-bg); }
+  .tone-resilience { --tone: var(--tone-resilience); --tone-bg: var(--tone-resilience-bg); }
   .tone-dest { --tone: var(--tone-dest); --tone-bg: var(--tone-dest-bg); }
 
   .svg-bg { fill: var(--surface); }
   .svg-gcp-zone { fill: var(--gcp-zone-bg); stroke: var(--gcp-zone-border); stroke-width: 1.5; }
   .svg-gcp-header { fill: var(--gcp-blue); }
-  .svg-gcp-header-text { font: 600 12px/1.2 var(--font); fill: var(--gcp-blue-ink); letter-spacing: 0.02em; }
+  .svg-gcp-header-text { font: 600 13px/1.2 var(--font); fill: var(--gcp-blue-ink); letter-spacing: 0.02em; }
   .svg-gcp-header-meta { font: 500 11.5px/1.2 var(--font); fill: var(--gcp-blue-ink); opacity: 0.92; }
   .svg-project-zone { fill: var(--gcp-project-bg); stroke: var(--gcp-zone-border); stroke-width: 1.25; stroke-dasharray: 5 4; }
+  .svg-plane-zone { fill: var(--gcp-project-bg); stroke: var(--gcp-zone-border); stroke-width: 1.3; }
+  .svg-plane-kicker { font: 600 10.5px/1.2 var(--font); fill: var(--text-2); letter-spacing: 0.06em; }
   .svg-standby-zone { fill: var(--surface-2); stroke: var(--line-strong); stroke-width: 1.25; stroke-dasharray: 5 4; }
   .svg-ext-zone { fill: var(--gcp-ext-bg); stroke: var(--gcp-ext-border); stroke-width: 1.4; stroke-dasharray: 5 4; }
   .svg-zone-title { font: 600 10.5px/1.2 var(--font); fill: var(--text-2); letter-spacing: 0.04em; }
@@ -100,8 +102,8 @@ const SVG_CSS = `
   .svg-wire-group.is-lit .svg-wire-pill-text { fill: var(--accent); }
   .svg-wire-group.is-gap-wire .svg-wire-pill-bg { stroke: var(--gcp-red); }
   .svg-wire-group.is-gap-wire .svg-wire-pill-text { fill: var(--gcp-red); }
-  .svg-step-badge { fill: var(--gcp-blue); stroke: var(--surface); stroke-width: 1.3; }
-  .svg-step-badge-text { font: 700 9.5px/1 var(--font); fill: var(--gcp-blue-ink); }
+  .svg-step-badge { fill: var(--gcp-blue); stroke: var(--surface); stroke-width: 1.4; }
+  .svg-step-badge-text { font: 700 10px/1 var(--font); fill: var(--gcp-blue-ink); }
   .svg-wire-group.is-gap-wire .svg-step-badge { fill: var(--gcp-red); }
   .svg-marker-primary { fill: var(--gcp-blue); }
   .svg-marker-control { fill: var(--gcp-grey); }
@@ -119,10 +121,11 @@ const SVG_CSS = `
   .svg-node.is-unavailable .svg-accent-bar { fill: var(--error); }
   .svg-node.is-plain .svg-box { fill: var(--surface); stroke: var(--line-strong); }
   .svg-node.is-dest .svg-box { fill: var(--surface); stroke: var(--line-strong); stroke-width: 1.25; }
-  .svg-node.is-selected .svg-box { stroke: var(--accent); stroke-width: 2.8; }
-  .svg-node.is-lit .svg-box { stroke: var(--accent); stroke-width: 2.6; }
-  .svg-node.is-gap .svg-box { stroke: var(--gcp-red); stroke-width: 2.6; }
-  .svg-node:focus-visible .svg-box { stroke: var(--focus); stroke-width: 3; }
+  .svg-node.is-byo .svg-box { fill: var(--surface); stroke: var(--warn); stroke-dasharray: 4 3; }
+  .svg-node.is-selected .svg-box { stroke: var(--accent); stroke-width: 3; }
+  .svg-node.is-lit .svg-box { stroke: var(--accent); stroke-width: 2.8; }
+  .svg-node.is-gap .svg-box { stroke: var(--gcp-red); stroke-width: 2.8; }
+  .svg-node:focus-visible .svg-box { stroke: var(--focus); stroke-width: 3.2; }
 
   .svg-glyph-bg { fill: var(--tone-bg, var(--surface-2)); stroke: var(--tone, var(--line-strong)); stroke-width: 1; }
   .svg-glyph-stroke { fill: none; stroke: var(--tone, var(--text)); stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
@@ -134,11 +137,11 @@ const SVG_CSS = `
   .svg-node.is-unavailable .svg-glyph-stroke { stroke: var(--error); }
   .svg-node.is-unavailable .svg-glyph-fill { fill: var(--error); }
 
-  .svg-title { font: 600 12.5px/1.2 var(--font); fill: var(--text); }
-  .svg-label { font: 500 12px/1.25 var(--font); fill: var(--text); }
-  .svg-sub { font: 400 11px/1.25 var(--font); fill: var(--text-2); }
-  .svg-micro { font: 600 10px/1.2 var(--font); fill: var(--text); }
-  .svg-micro-muted { font: 500 10px/1.2 var(--font); fill: var(--text-2); }
+  .svg-title { font: 600 13px/1.2 var(--font); fill: var(--text); }
+  .svg-label { font: 500 12.5px/1.25 var(--font); fill: var(--text); }
+  .svg-sub { font: 400 11.5px/1.25 var(--font); fill: var(--text-2); }
+  .svg-micro { font: 600 10.5px/1.2 var(--font); fill: var(--text); }
+  .svg-micro-muted { font: 500 10.5px/1.2 var(--font); fill: var(--text-2); }
   .svg-badge-def { fill: var(--surface-3); stroke: var(--line-strong); stroke-width: 1; }
   .svg-badge-def-text { font: 600 9.5px/1 var(--font); fill: var(--text-2); }
   .svg-badge-info { fill: var(--info-bg); stroke: var(--info); stroke-width: 1; }
@@ -152,8 +155,8 @@ const SVG_CSS = `
   .svg-cover-no { fill: none; stroke: var(--text); stroke-width: 1.8; }
   .svg-cover-na { fill: var(--text-2); }
   .svg-footer-bg { fill: var(--surface-2); stroke: var(--line); stroke-width: 1.2; }
-  .svg-footer-text { font: 500 11.5px/1.2 var(--font); fill: var(--text); }
-  .svg-footer-muted { font: 400 11px/1.2 var(--font); fill: var(--text-2); }
+  .svg-footer-text { font: 500 12px/1.2 var(--font); fill: var(--text); }
+  .svg-footer-muted { font: 400 11.5px/1.2 var(--font); fill: var(--text-2); }
   .is-walking .svg-node:not(.is-lit) { opacity: 0.34; }
   .is-walking .svg-wire-group:not(.is-lit) { opacity: 0.22; }
 
@@ -165,66 +168,57 @@ const SVG_CSS = `
 `;
 
 /**
- * Creates an SVG element with attributes.
  * @param {string} tag
  * @param {Record<string, string | number | undefined>} [attrs]
- * @param {...(Node | string | null | false)} children
- * @returns {SVGElement}
+ * @param {...(Node | string | number)} children
  */
 function svgEl(tag, attrs, ...children) {
-  const node = document.createElementNS(SVG_NS, tag);
+  const el = document.createElementNS(SVG_NS, tag);
   if (attrs) {
-    for (const [key, value] of Object.entries(attrs)) {
-      if (value === undefined) continue;
-      node.setAttribute(key, String(value));
+    for (const [k, v] of Object.entries(attrs)) {
+      if (v !== undefined) el.setAttribute(k, String(v));
     }
   }
-  for (const child of children) {
-    if (child) node.append(child);
-  }
-  return node;
+  for (const child of children) el.append(child instanceof Node ? child : String(child));
+  return el;
 }
 
 /**
- * Wraps text across at most `maxLines` lines of roughly `maxChars` characters.
+ * Word-wraps `text` cleanly into up to `maxLines` lines fitting `maxChars`.
  * @param {string} text
  * @param {number} maxChars
- * @param {number} [maxLines]
+ * @param {number} maxLines
  * @returns {string[]}
  */
-function wrapLines(text, maxChars, maxLines = 2) {
+function wrapLines(text, maxChars, maxLines) {
   const words = text.trim().split(/\s+/).filter(Boolean);
   /** @type {string[]} */
   const lines = [];
-  let line = '';
-  for (const word of words) {
-    const candidate = line ? `${line} ${word}` : word;
-    if (candidate.length <= maxChars) {
-      line = candidate;
+  let current = '';
+  for (let i = 0; i < words.length; i++) {
+    const word = words[i] ?? '';
+    const next = current ? `${current} ${word}` : word;
+    if (next.length <= maxChars) {
+      current = next;
+    } else if (lines.length + 1 < maxLines) {
+      if (current) lines.push(current);
+      current = word;
     } else {
-      if (line) lines.push(line);
-      line = word;
-      if (lines.length === maxLines) break;
+      const rem = [current, ...words.slice(i)].filter(Boolean).join(' ');
+      current = rem.length <= maxChars ? rem : `${rem.slice(0, Math.max(4, maxChars - 3)).trimEnd()}...`;
+      break;
     }
   }
-  if (line && lines.length < maxLines) lines.push(line);
-  if (lines.length > maxLines) lines.length = maxLines;
-  const consumed = lines.join(' ').split(/\s+/).length;
-  if (consumed < words.length && lines.length > 0) {
-    const last = lines[lines.length - 1] ?? '';
-    lines[lines.length - 1] = last.length > maxChars - 3 ? `${last.slice(0, maxChars - 3)}...` : `${last}...`;
-  }
+  if (current) lines.push(current);
   return lines;
 }
 
 /**
- * Appends wrapped `<tspan>` lines to an SVG `<text>` element.
  * @param {number} x
  * @param {number} y
  * @param {string[]} lines
  * @param {number} lineHeight
  * @param {string} cls
- * @returns {SVGElement}
  */
 function textLines(x, y, lines, lineHeight, cls) {
   const text = svgEl('text', { x, y, class: cls });
@@ -235,7 +229,6 @@ function textLines(x, y, lines, lineHeight, cls) {
 }
 
 /**
- * Truncates text cleanly without overflowing its box.
  * @param {string} text
  * @param {number} maxChars
  */
@@ -244,12 +237,10 @@ function clipText(text, maxChars) {
 }
 
 /**
- * Left color-coded GCP accent bar shaped to match a 6px card corner radius cleanly.
  * @param {number} x
  * @param {number} y
  * @param {number} hBox
  * @param {number} [barW]
- * @returns {SVGElement}
  */
 function leftAccentBar(x, y, hBox, barW = 4.5) {
   const r = 6;
@@ -259,115 +250,117 @@ function leftAccentBar(x, y, hBox, barW = 4.5) {
 
 /**
  * Draws a Google Cloud Architecture product icon badge inside a rounded frame.
- * @param {SvgNodeId} id
+ * @param {PillarId | ComponentId | 'dest'} kind
  * @param {number} x
  * @param {number} y
  * @param {number} [size]
- * @returns {SVGElement}
  */
-function drawGcpGlyph(id, x, y, size = 20) {
+function drawGcpGlyph(kind, x, y, size = 20) {
   const s = size / 20;
   const g = svgEl('g', { transform: `translate(${x}, ${y}) scale(${s})`, 'aria-hidden': 'true' });
   g.append(svgEl('rect', { x: 0, y: 0, width: 20, height: 20, rx: 4.5, class: 'svg-glyph-bg' }));
 
-  if (id === 'gateway') {
+  if (kind === 'gateway' || kind === 'gateway-in' || kind === 'gateway-out' || kind === 'apigee-edge' || kind === 'global-alb' || kind === 'log-router-pubsub') {
     g.append(
       svgEl('path', { d: 'M 4.5 7 H 15 M 12.2 4.5 L 15 7 L 12.2 9.5', class: 'svg-glyph-stroke' }),
       svgEl('path', { d: 'M 15.5 13 H 5 M 7.8 10.5 L 5 13 L 7.8 15.5', class: 'svg-glyph-stroke' }),
     );
-  } else if (id === 'deploy') {
+  } else if (kind === 'deploy' || kind === 'compute' || kind === 'cloudrun-facade') {
     g.append(
       svgEl('path', { d: 'M 10 3.2 L 15.8 6.5 V 13.5 L 10 16.8 L 4.2 13.5 V 6.5 Z', class: 'svg-glyph-stroke' }),
       svgEl('circle', { cx: 10, cy: 10, r: 2.3, class: 'svg-glyph-fill' }),
     );
-  } else if (id === 'resilience') {
+  } else if (kind === 'resilience' || kind === 'gke-mcg' || kind === 'dest:a2a') {
     g.append(
       svgEl('circle', { cx: 6.5, cy: 10, r: 2.4, class: 'svg-glyph-stroke' }),
       svgEl('circle', { cx: 13.5, cy: 10, r: 2.4, class: 'svg-glyph-stroke' }),
       svgEl('path', { d: 'M 8.4 6.6 Q 10 4.5 11.6 6.6 M 11.6 13.4 Q 10 15.5 8.4 13.4', class: 'svg-glyph-stroke' }),
     );
-  } else if (id === 'identity') {
+  } else if (kind === 'identity' || kind === 'idp-byo' || kind === 'auth-manager' || kind === 'secret-manager' || kind === 'hashicorp-vault' || kind === 'secrets') {
     g.append(
       svgEl('circle', { cx: 7, cy: 10, r: 2.7, class: 'svg-glyph-stroke' }),
       svgEl('path', { d: 'M 9.8 10 H 16.2 V 12.6 M 13.6 10 V 12', class: 'svg-glyph-stroke' }),
     );
-  } else if (id === 'guardrails') {
+  } else if (kind === 'kms-ekm') {
+    g.append(
+      svgEl('rect', { x: 5.5, y: 9, width: 9, height: 7, rx: 1.5, class: 'svg-glyph-stroke' }),
+      svgEl('path', { d: 'M 7.5 9 V 6.8 A 2.5 2.5 0 0 1 12.5 6.8 V 9', class: 'svg-glyph-stroke' }),
+    );
+  } else if (kind === 'guardrails' || kind === 'model-armor' || kind === 'semantic-gov' || kind === 'cloud-armor' || kind === 'access-uap') {
     g.append(
       svgEl('path', { d: 'M 10 3.3 L 15.5 5.4 V 10 C 15.5 13.4 13.1 15.7 10 16.9 C 6.9 15.7 4.5 13.4 4.5 10 V 5.4 Z', class: 'svg-glyph-stroke' }),
       svgEl('path', { d: 'M 7.5 10.2 L 9.3 12 L 12.8 8.3', class: 'svg-glyph-stroke' }),
     );
-  } else if (id === 'tools') {
+  } else if (kind === 'memory' || kind === 'sessions' || kind === 'memory-bank' || kind === 'spanner-dr') {
+    g.append(
+      svgEl('ellipse', { cx: 10, cy: 6.2, rx: 5.2, ry: 2.2, class: 'svg-glyph-stroke' }),
+      svgEl('path', { d: 'M 4.8 6.2 V 13.8 C 4.8 15 7.1 16 10 16 C 12.9 16 15.2 15 15.2 13.8 V 6.2 M 4.8 10 C 4.8 11.2 7.1 12.2 10 12.2 C 12.9 12.2 15.2 11.2 15.2 10', class: 'svg-glyph-stroke' }),
+    );
+  } else if (kind === 'rag-grounding') {
+    g.append(
+      svgEl('circle', { cx: 8.6, cy: 8.6, r: 4.1, class: 'svg-glyph-stroke' }),
+      svgEl('path', { d: 'M 11.7 11.7 L 15.8 15.8', class: 'svg-glyph-stroke' }),
+      svgEl('circle', { cx: 14.5, cy: 5.2, r: 1.3, class: 'svg-glyph-fill' }),
+    );
+  } else if (kind === 'tools' || kind === 'tools-mcp' || kind === 'sandbox-exec') {
     g.append(
       svgEl('rect', { x: 6.5, y: 6.5, width: 7, height: 7, rx: 1.5, class: 'svg-glyph-stroke' }),
       svgEl('path', { d: 'M 10 3.5 V 6.5 M 10 13.5 V 16.5 M 3.5 10 H 6.5 M 13.5 10 H 16.5', class: 'svg-glyph-stroke' }),
     );
-  } else if (id === 'catalog') {
+  } else if (kind === 'catalog') {
     g.append(
       svgEl('rect', { x: 4.5, y: 4.5, width: 4.5, height: 4.5, rx: 1, class: 'svg-glyph-stroke' }),
       svgEl('rect', { x: 11, y: 4.5, width: 4.5, height: 4.5, rx: 1, class: 'svg-glyph-stroke' }),
       svgEl('rect', { x: 4.5, y: 11, width: 4.5, height: 4.5, rx: 1, class: 'svg-glyph-stroke' }),
       svgEl('rect', { x: 11, y: 11, width: 4.5, height: 4.5, rx: 1, class: 'svg-glyph-fill' }),
     );
-  } else if (id === 'observe') {
+  } else if (kind === 'eval' || kind === 'eval-engine' || kind === 'cloud-trace-log' || kind === 'external-siem') {
     g.append(svgEl('path', { d: 'M 3.5 11 H 6.4 L 8.5 5.4 L 11.4 14.6 L 13.4 9.5 H 16.5', class: 'svg-glyph-stroke' }));
-  } else if (id === 'caller') {
+  } else if (kind === 'caller') {
     g.append(
       svgEl('circle', { cx: 10, cy: 7.2, r: 2.5, class: 'svg-glyph-stroke' }),
       svgEl('path', { d: 'M 5.2 15.5 C 5.2 12.8 7.3 11.5 10 11.5 C 12.7 11.5 14.8 12.8 14.8 15.5', class: 'svg-glyph-stroke' }),
     );
-  } else if (id === 'dest:model') {
+  } else if (kind === 'model' || kind === 'model-endpoint') {
     g.append(svgEl('path', { d: 'M 10 3.6 L 11.6 8.4 L 16.4 10 L 11.6 11.6 L 10 16.4 L 8.4 11.6 L 3.6 10 L 8.4 8.4 Z', class: 'svg-glyph-stroke' }));
-  } else if (id === 'dest:mcp') {
+  } else if (kind === 'dest:api') {
+    g.append(
+      svgEl('circle', { cx: 10, cy: 10, r: 5.5, class: 'svg-glyph-stroke' }),
+      svgEl('path', { d: 'M 4.5 10 H 15.5 M 10 4.5 C 11.8 7 11.8 13 10 15.5 C 8.2 13 8.2 7 10 4.5', class: 'svg-glyph-stroke' }),
+    );
+  } else {
     g.append(
       svgEl('rect', { x: 4.5, y: 5, width: 11, height: 3.5, rx: 1, class: 'svg-glyph-stroke' }),
       svgEl('rect', { x: 4.5, y: 11.5, width: 11, height: 3.5, rx: 1, class: 'svg-glyph-stroke' }),
     );
-  } else if (id === 'dest:agent') {
-    g.append(
-      svgEl('circle', { cx: 6.2, cy: 10, r: 2.2, class: 'svg-glyph-stroke' }),
-      svgEl('circle', { cx: 13.8, cy: 10, r: 2.2, class: 'svg-glyph-stroke' }),
-      svgEl('path', { d: 'M 8.5 10 H 11.5', class: 'svg-glyph-stroke' }),
-    );
-  } else if (id === 'dest:api') {
-    g.append(svgEl('path', { d: 'M 7 6 L 4 10 L 7 14 M 13 6 L 16 10 L 13 14 M 11 5 L 9 15', class: 'svg-glyph-stroke' }));
-  } else {
-    g.append(
-      svgEl('path', { d: 'M 10 4.5 L 15.8 7.8 L 10 11.1 L 4.2 7.8 Z', class: 'svg-glyph-stroke' }),
-      svgEl('path', { d: 'M 4.2 12 L 10 15.3 L 15.8 12', class: 'svg-glyph-stroke' }),
-    );
   }
   return g;
 }
 
 /**
- * Draws a cover mark (`yes`, `partly`, `no`, `na`) centered at `(cx, cy)`.
  * @param {number} cx
  * @param {number} cy
- * @param {'yes'|'partly'|'no'|'na'} mark
- * @param {string} tooltip
- * @returns {SVGElement}
+ * @param {Mark} mark
+ * @param {string} titleText
  */
-function drawCoverMark(cx, cy, mark, tooltip) {
-  const g = svgEl('g', undefined, svgEl('title', undefined, tooltip));
+function drawCoverMark(cx, cy, mark, titleText) {
+  const g = svgEl('g', undefined, svgEl('title', undefined, titleText));
   if (mark === 'yes') {
-    g.append(svgEl('circle', { cx, cy, r: 5.5, class: 'svg-cover-yes' }));
+    g.append(svgEl('circle', { cx, cy, r: 5.4, class: 'svg-cover-yes' }));
   } else if (mark === 'partly') {
     g.append(
-      svgEl('circle', { cx, cy, r: 5.5, class: 'svg-cover-no' }),
-      svgEl('path', { d: `M ${cx} ${cy - 5.5} A 5.5 5.5 0 0 0 ${cx} ${cy + 5.5} Z`, class: 'svg-cover-partly' }),
+      svgEl('circle', { cx, cy, r: 5.4, class: 'svg-cover-no' }),
+      svgEl('path', { d: `M ${cx} ${cy - 5.4} A 5.4 5.4 0 0 0 ${cx} ${cy + 5.4} Z`, class: 'svg-cover-partly' }),
     );
   } else if (mark === 'no') {
-    g.append(svgEl('circle', { cx, cy, r: 5.5, class: 'svg-cover-no' }));
+    g.append(svgEl('circle', { cx, cy, r: 5.2, class: 'svg-cover-no' }));
   } else {
-    g.append(svgEl('circle', { cx, cy, r: 2.2, class: 'svg-cover-na' }));
+    g.append(svgEl('circle', { cx, cy, r: 1.9, class: 'svg-cover-na' }));
   }
   return g;
 }
 
-/**
- * Builds SVG `<defs>` with diagonal hatch pattern and crisp Google Cloud directional arrow markers.
- * @returns {SVGElement}
- */
+/** Arrow markers and deferred hatch pattern. */
 function renderDefs() {
   const makeMarker = (/** @type {string} */ id, /** @type {string} */ cls) =>
     svgEl(
@@ -391,11 +384,10 @@ function renderDefs() {
 }
 
 /**
- * Draws an orthogonal Google Cloud Architecture connector path with semantic styling,
- * crisp `<marker>` arrowhead, optional numbered request-flow step badge, and optional protocol pill.
+ * Orthogonal connector with semantic marker, step badge, and protocol pill.
  * @param {string} d
  * @param {'flow'|'control'|'gap'} kind
- * @param {SvgNodeId[]} nodes
+ * @param {ComponentId[]} nodes
  * @param {{ pill?: { x: number, y: number, text: string }, step?: { x: number, y: number, n: string | number }, bidirectional?: boolean }} [opts]
  * @returns {SVGGElement}
  */
@@ -419,16 +411,16 @@ function connector(d, kind, nodes, opts = {}) {
     }),
   );
   if (opts.pill) {
-    const pw = Math.max(30, opts.pill.text.length * 6.0 + 10);
-    const ph = 14;
+    const pw = Math.max(36, Math.round(opts.pill.text.length * 6.4 + 12));
+    const ph = 15;
     g.append(
       svgEl('rect', { x: Math.round(opts.pill.x - pw / 2), y: Math.round(opts.pill.y - ph / 2), width: pw, height: ph, rx: 4, class: 'svg-wire-pill-bg' }),
-      svgEl('text', { x: opts.pill.x, y: opts.pill.y + 3.4, 'text-anchor': 'middle', class: 'svg-wire-pill-text' }, opts.pill.text),
+      svgEl('text', { x: opts.pill.x, y: opts.pill.y + 3.5, 'text-anchor': 'middle', class: 'svg-wire-pill-text' }, opts.pill.text),
     );
   }
   if (opts.step) {
     g.append(
-      svgEl('circle', { cx: opts.step.x, cy: opts.step.y, r: 8, class: 'svg-step-badge' }),
+      svgEl('circle', { cx: opts.step.x, cy: opts.step.y, r: 8.5, class: 'svg-step-badge' }),
       svgEl('text', { x: opts.step.x, y: opts.step.y, 'text-anchor': 'middle', 'dominant-baseline': 'central', class: 'svg-step-badge-text' }, String(opts.step.n)),
     );
   }
@@ -436,111 +428,501 @@ function connector(d, kind, nodes, opts = {}) {
 }
 
 /**
- * Concise 1-line posture / SLA tag (<= 28 chars, never truncated) per pillar card.
- * @param {PillarId} pillarId
- * @param {PillarRecommendation} rec
- * @param {Plan} plan
- * @returns {string}
+ * Draws an enterprise horizontal spanning plane with an understated Google Cloud Architecture Center
+ * uppercase capability kicker and matching subtle left accent bar.
+ * @param {number} x
+ * @param {number} y
+ * @param {number} w
+ * @param {number} hBox
+ * @param {string} kicker
+ * @param {string} toneCls
  */
-function compactCardTag(pillarId, rec, plan) {
-  if (rec.verdict === 'defer') return 'Deferred until trigger';
-  const opt = rec.selectedOption;
-  if (!opt.available) return 'Unavailable in region';
-  if (pillarId === 'gateway') {
-    if (opt.id === 'gw-alb-armor-swp') return '>=99.99% ALB & 99.99% SWP';
-    if (opt.id.startsWith('gw-apigee')) return 'Apigee >=99.99% (2+ reg.)';
-    if (opt.id === 'gw-managed') return 'Regional · no published SLA';
-    return 'Customer-managed boundary';
-  }
-  if (pillarId === 'identity') {
-    if (opt.id === 'id-agent-identity') return 'GA SPIFFE + Auth Manager';
-    if (opt.id === 'id-agent-identity-secret') return 'GA SPIFFE + 99.95% Secrets';
-    if (opt.id === 'id-custom-sa-secret') return '99.95% Secret Manager SLA';
-    if (opt.id === 'id-gke-wif') return 'GKE WIF + 99.95% Secrets';
-    return 'External WIF + Secrets';
-  }
-  if (pillarId === 'guardrails') {
-    if (opt.id === 'guard-gw-armor-sgp') return 'Inline Armor + Governance';
-    if (opt.id === 'guard-gw-armor') return 'Inline gateway screening';
-    if (opt.id === 'guard-apigee-armor') return 'Apigee policy screening';
-    return 'Direct REST / client API';
-  }
-  if (pillarId === 'tools') {
-    if (opt.id === 'tools-governed-mcp') return 'Policy-enforced tool egress';
-    if (opt.id === 'tools-apigee-mcp') return 'Apigee proxy + token quota';
-    return '99.95% Secrets · 99.99% SWP';
-  }
-  if (pillarId === 'catalog') {
-    if (opt.id === 'cat-registry-auto') return 'Auto-indexed discovery';
-    if (opt.id === 'cat-registry-manual') return 'Manual service register';
-    return 'Apigee API catalog';
-  }
-  if (pillarId === 'observe') {
-    if (opt.id === 'obs-adk-eval') return 'Cloud Trace & Eval · GA';
-    if (opt.id === 'obs-otlp-eval') return 'OTLP + GenAI Eval · GA';
-    return 'Self-hosted OpenTelemetry';
-  }
-  if (plan.inputs.host === 'cloudrun') return 'Cloud Run 99.95% · ALB 99.99%';
-  if (plan.inputs.host === 'gke') return 'GKE 99.95% · GW >=99.99%';
-  if (plan.inputs.host === 'other') return 'Apigee >=99.99% (2+ reg.)';
-  return 'No published SLA';
+function drawSpanningPlane(x, y, w, hBox, kicker, toneCls) {
+  const g = svgEl('g', { class: toneCls });
+  g.append(
+    svgEl('rect', { x, y, width: w, height: hBox, rx: 7, class: 'svg-plane-zone' }),
+    svgEl('rect', { x: x + 10, y: y + 8, width: 3.5, height: 12, rx: 1.75, class: 'svg-accent-bar' }),
+    svgEl('text', { x: x + 20, y: y + 18, class: 'svg-plane-kicker' }, kicker),
+  );
+  return g;
 }
 
 /**
- * Discrete Global Edge & Failover services (1 GCP component per box, zero "or" labels).
+ * Single source of truth for rendered v3.3 boxes (Zero Ghost Boxes rule: omitted if inactive/bypassed/deferred).
  * @param {Plan} plan
- * @returns {{ boxes: Array<{ glyph: SvgNodeId, name: string, sub: string, pill?: string, warn?: boolean }>, compactTitle: string }}
  */
-function edgeRouterBoxes(plan) {
+function stageVisibility(plan) {
+  const { inputs, decisions, pillars, resilience } = plan;
+  const inGcp = inputs.host !== 'other';
+  const geOnRuntime = inputs.callers === 'ge' && inputs.host === 'runtime';
+  const gwDeferred = pillars.gateway.verdict === 'defer' || !pillars.gateway.selectedOption.available;
+  const gwOpt = pillars.gateway.verdict === 'recommended' ? pillars.gateway.selectedOption.id : 'defer';
+  const guardActive = pillars.guardrails.verdict === 'recommended' && pillars.guardrails.selectedOption.available;
+  const hasCloudArmor = !gwDeferred && !geOnRuntime;
+  const hasApigeeEdge = !gwDeferred && (gwOpt === 'gw-apigee-standalone' || gwOpt === 'gw-apigee-extproc');
+  const hasGatewayIn = !gwDeferred && !geOnRuntime && decisions.gatewayIn.included;
+  const hasModelArmor = guardActive;
+  const hasSemanticGov = inputs.enableGovernance && (decisions.governance.included || Boolean(decisions.governance.availability.blocked));
+  const hasGatewayOut = !gwDeferred && decisions.gatewayOut.included;
+  const hasAccessUap = !gwDeferred && decisions.access.included;
+  const hasCatalog =
+    decisions.registry.included ||
+    (pillars.tools.verdict === 'recommended' &&
+      pillars.tools.selectedOption.id !== 'tools-rag-grounding' &&
+      pillars.tools.selectedOption.id !== 'tools-sandbox-egress');
+  const hasRag = inputs.ragMode !== 'none';
+  const hasKmsEkm = inputs.encryption !== 'google-managed';
+  const hasHashiCorpVault = inputs.secretsStack === 'hashicorp-vault';
+  const hasAuthManager = !hasHashiCorpVault && decisions.auth.included;
+  const hasSecretManager =
+    pillars.secrets.verdict !== 'defer' &&
+    !hasHashiCorpVault &&
+    (!hasAuthManager ||
+      pillars.secrets.selectedOption.id !== 'sec-auth-manager' ||
+      inputs.modelMode === 'external-llm' ||
+      inputs.encryption === 'ekm');
+  const hasSessions = inputs.memoryMode === 'sessions' || inputs.memoryMode === 'memory-bank';
+  const hasMemoryBank = inputs.memoryMode === 'memory-bank';
+  const hasSpannerDr = inputs.memoryMode === 'external-dr' || (resilience.haMode === 'customer-engineered' && inGcp && inputs.memoryMode !== 'stateless');
+  const hasEvalEngine = inputs.evalMode !== 'manual';
+  const hasSiem = inputs.siemStack === 'byo-siem';
+
+  return {
+    inGcp,
+    geOnRuntime,
+    gwDeferred,
+    gwOpt,
+    hasCloudArmor,
+    hasApigeeEdge,
+    hasGatewayIn,
+    hasModelArmor,
+    hasSemanticGov,
+    hasGatewayOut,
+    hasAccessUap,
+    hasCatalog,
+    hasRag,
+    hasKmsEkm,
+    hasHashiCorpVault,
+    hasAuthManager,
+    hasSecretManager,
+    hasSessions,
+    hasMemoryBank,
+    hasSpannerDr,
+    hasEvalEngine,
+    hasSiem,
+  };
+}
+
+/**
+ * Discrete 1-box-per-service global edge chain for multi-region topology matching `engine.js` `flowFor()`.
+ * Returns empty `[]` when GE directly invokes Agent Runtime (`geOnRuntime` without Apigee).
+ * @param {Plan} plan
+ * @returns {{ id: ComponentId, glyph: ComponentId, name: string, sub: string, pill?: string, warn?: boolean }[]}
+ */
+function edgeBoxes(plan) {
+  const v = stageVisibility(plan);
+  if (v.gwDeferred) return [];
   const r = plan.resilience;
   const rpoRto = `${r.rpoTarget} / ${r.rtoTarget}`;
+  const apigeeActive = v.hasApigeeEdge;
+
+  if (v.geOnRuntime) {
+    return apigeeActive
+      ? [{ id: 'apigee-edge', glyph: 'apigee-edge', name: 'Apigee (2+ Regions)', sub: `>=99.99% SLA · ${rpoRto}`, pill: 'Engineered HA/DR', warn: true }]
+      : [];
+  }
   if (plan.inputs.host === 'cloudrun') {
-    return {
-      compactTitle: 'Cloud Armor -> Global External ALB',
-      boxes: [
-        { glyph: 'guardrails', name: 'Cloud Armor', sub: 'DDoS & edge WAF policy' },
-        { glyph: 'resilience', name: 'Global External ALB', sub: `Native multi-region routing · >=99.99% SLA · ${rpoRto}`, pill: 'Native HA/DR' },
-      ],
-    };
+    return [
+      { id: 'cloud-armor', glyph: 'cloud-armor', name: 'Cloud Armor', sub: 'DDoS & edge WAF policy' },
+      { id: 'global-alb', glyph: 'global-alb', name: 'Global External ALB', sub: `Multi-region · >=99.99% SLA · ${rpoRto}`, pill: 'Native HA/DR' },
+    ];
   }
   if (plan.inputs.host === 'gke') {
-    return {
-      compactTitle: 'Cloud Armor -> GKE Multi-Cluster Gateway',
-      boxes: [
-        { glyph: 'guardrails', name: 'Cloud Armor', sub: 'DDoS & edge WAF policy' },
-        { glyph: 'resilience', name: 'GKE Multi-Cluster Gateway', sub: `Native multi-cluster routing · >=99.99% SLA · ${rpoRto}`, pill: 'Native HA/DR' },
-      ],
-    };
+    return [
+      { id: 'cloud-armor', glyph: 'cloud-armor', name: 'Cloud Armor', sub: 'DDoS & edge WAF policy' },
+      { id: 'gke-mcg', glyph: 'gke-mcg', name: 'GKE Multi-Cluster Gateway', sub: `Multi-cluster · >=99.99% SLA · ${rpoRto}`, pill: 'Native HA/DR' },
+    ];
   }
-  const apigeeActive = plan.pillars.gateway.selectedOption.id.startsWith('gw-apigee');
   if (plan.inputs.host === 'other') {
-    return {
-      compactTitle: 'Cloud Armor -> Global ALB -> Apigee Multi-Region',
-      boxes: [
-        { glyph: 'guardrails', name: 'Cloud Armor', sub: 'DDoS & edge WAF' },
-        { glyph: 'gateway', name: 'Global External ALB', sub: '>=99.99% Anycast ingress' },
-        { glyph: 'resilience', name: 'Apigee Multi-Region', sub: `>=99.99% SLA w/ Multi-Region KMS · ${rpoRto}`, pill: 'Hybrid HA/DR' },
-      ],
-    };
+    return [
+      { id: 'cloud-armor', glyph: 'cloud-armor', name: 'Cloud Armor', sub: 'DDoS & edge WAF' },
+      { id: 'global-alb', glyph: 'global-alb', name: 'Global External ALB', sub: '>=99.99% Anycast ingress' },
+      { id: 'apigee-edge', glyph: 'apigee-edge', name: 'Apigee Multi-Region', sub: `>=99.99% SLA · ${rpoRto}`, pill: 'Hybrid HA/DR' },
+    ];
   }
   if (apigeeActive) {
-    return {
-      compactTitle: 'Cloud Armor -> Global ALB -> Apigee (2+ Regions)',
-      boxes: [
-        { glyph: 'guardrails', name: 'Cloud Armor', sub: 'DDoS & edge WAF' },
-        { glyph: 'gateway', name: 'Global External ALB', sub: '>=99.99% Anycast ingress' },
-        { glyph: 'resilience', name: 'Apigee (2+ Regions)', sub: `>=99.99% failover router · ${rpoRto}`, pill: 'Engineered HA/DR', warn: true },
-      ],
-    };
+    return [
+      { id: 'cloud-armor', glyph: 'cloud-armor', name: 'Cloud Armor', sub: 'DDoS & edge WAF' },
+      { id: 'global-alb', glyph: 'global-alb', name: 'Global External ALB', sub: '>=99.99% Anycast ingress' },
+      { id: 'apigee-edge', glyph: 'apigee-edge', name: 'Apigee (2+ Regions)', sub: `>=99.99% failover · ${rpoRto}`, pill: 'Engineered HA/DR', warn: true },
+    ];
   }
-  return {
-    compactTitle: 'Cloud Armor -> Global ALB -> Cloud Run Facade',
-    boxes: [
-      { glyph: 'guardrails', name: 'Cloud Armor', sub: 'DDoS & edge WAF' },
-      { glyph: 'gateway', name: 'Global External ALB', sub: '>=99.99% Anycast ingress' },
-      { glyph: 'resilience', name: 'Cloud Run Facade', sub: `Regional failover · ${rpoRto}`, pill: 'Engineered HA/DR', warn: true },
-    ],
+  return [
+    { id: 'cloud-armor', glyph: 'cloud-armor', name: 'Cloud Armor', sub: 'DDoS & edge WAF' },
+    { id: 'global-alb', glyph: 'global-alb', name: 'Global External ALB', sub: '>=99.99% Anycast ingress' },
+    { id: 'cloudrun-facade', glyph: 'cloudrun-facade', name: 'Cloud Run Facade', sub: `Regional failover · ${rpoRto}`, pill: 'Engineered HA/DR', warn: true },
+  ];
+}
+
+/**
+ * Crisp 1-service-per-box labels across all 32 discrete ComponentIds. Every `sub` <= 29 chars so fallback export fonts never clip.
+ * @param {Plan} plan
+ * @param {ComponentId} id
+ * @returns {{ title: string, product: string, sub: string, badge?: string, badgeTone?: 'info'|'warn'|'err'|'def', stateCls: string }}
+ */
+function componentDisplay(plan, id) {
+  const rec = (/** @type {PillarId} */ p) => plan.pillars[p];
+  const opt = (/** @type {PillarId} */ p) => rec(p).selectedOption;
+  const stateOf = (/** @type {PillarId} */ p) => {
+    const r = rec(p);
+    if (!r.selectedOption.available) return 'is-unavailable';
+    if (r.verdict === 'defer') return 'is-defer';
+    return 'is-recommended';
   };
+  const statusPill = (/** @type {PillarId} */ p) => {
+    const r = rec(p);
+    if (!r.selectedOption.available) return { badge: 'Unavailable', badgeTone: /** @type {const} */ ('err') };
+    if (r.verdict === 'defer') return { badge: 'Deferred', badgeTone: /** @type {const} */ ('def') };
+    if (r.override !== 'auto') return { badge: 'Custom', badgeTone: /** @type {const} */ ('info') };
+    if (r.selectedOption.stage === 'limited') return { badge: 'Limited', badgeTone: /** @type {const} */ ('info') };
+    if (r.selectedOption.stage === 'preview') return { badge: 'Preview', badgeTone: /** @type {const} */ ('info') };
+    return {};
+  };
+
+  const { inputs, decisions } = plan;
+  const inGcp = inputs.host !== 'other';
+  const gwOpt = opt('gateway');
+  const guardOpt = opt('guardrails');
+
+  switch (id) {
+    case 'cloud-armor':
+      return {
+        title: 'Cloud Armor',
+        product: 'Edge WAF & DDoS',
+        sub: 'Edge DDoS & OWASP policy',
+        stateCls: 'is-recommended',
+      };
+    case 'apigee-edge': {
+      const hybrid = !inGcp;
+      return {
+        title: 'Apigee Gateway',
+        product: hybrid ? 'Apigee Cross-Cloud' : 'Apigee AI & API Proxy',
+        sub: hybrid ? 'Hybrid token & DLP boundary' : 'LLM quotas & SanitizePrompt',
+        stateCls: stateOf('gateway'),
+        ...statusPill('gateway'),
+      };
+    }
+    case 'gateway-in': {
+      const product =
+        gwOpt.id === 'gw-managed' || gwOpt.id === 'gw-apigee-extproc' || gwOpt.id === 'gw-xc-agent-gateway'
+          ? 'Agent Gateway'
+          : gwOpt.id === 'gw-alb-armor-swp'
+            ? 'Global External ALB'
+            : 'Custom Ingress';
+      return {
+        title: 'Ingress Gateway',
+        product,
+        sub:
+          gwOpt.id === 'gw-managed'
+            ? 'Client-to-Agent policy'
+            : gwOpt.id === 'gw-alb-armor-swp'
+              ? '>=99.99% ALB · 99.99% SWP'
+              : 'Inbound traffic check',
+        stateCls: stateOf('gateway'),
+        ...statusPill('gateway'),
+      };
+    }
+    case 'gateway-out': {
+      const product =
+        gwOpt.id === 'gw-managed' || gwOpt.id === 'gw-xc-agent-gateway'
+          ? 'Agent Gateway Egress'
+          : gwOpt.id === 'gw-alb-armor-swp'
+            ? 'Secure Web Proxy (SWP)'
+            : gwOpt.id.startsWith('gw-apigee')
+              ? 'Apigee Egress Proxy'
+              : 'VPC / Firewall Egress';
+      return {
+        title: 'Egress Gateway',
+        product,
+        sub: 'Default-deny outbound',
+        stateCls: stateOf('gateway'),
+      };
+    }
+    case 'model-armor': {
+      const product =
+        guardOpt.id === 'guard-direct-armor'
+          ? 'Direct Model Armor REST'
+          : guardOpt.id === 'guard-apigee-armor'
+            ? 'Apigee Model Armor'
+            : 'Model Armor Inline';
+      const sub = guardOpt.id === 'guard-direct-armor' ? 'REST API (fail-open risk)' : 'Prompt & DLP screening';
+      return {
+        title: 'Model Armor',
+        product,
+        sub,
+        stateCls: stateOf('guardrails'),
+      };
+    }
+    case 'semantic-gov': {
+      const blocked = Boolean(decisions.governance.availability.blocked);
+      return {
+        title: 'Semantic Gov.',
+        product: 'Semantic Governance',
+        sub: blocked ? 'Turn on Preview to enable' : 'Preview · VPC + No Stream',
+        stateCls: blocked ? 'is-unavailable' : 'is-recommended',
+        badge: blocked ? 'Blocked' : 'Preview',
+        badgeTone: blocked ? 'err' : 'info',
+      };
+    }
+    case 'compute': {
+      const fw = capitalize(FRAMEWORK_SHORT[inputs.framework]);
+      const hostName = inGcp ? hostShort(inputs.host) : 'External Host';
+      return {
+        title: 'Compute',
+        product: `${fw} on ${hostName}`,
+        sub: inGcp ? `Region: ${inputs.region}` : `Control: ${inputs.region}`,
+        stateCls: stateOf('deploy'),
+        ...statusPill('deploy'),
+      };
+    }
+    case 'identity': {
+      const idOpt = opt('identity');
+      const spiffe = idOpt.id === 'id-agent-identity' || idOpt.id === 'id-agent-identity-secret';
+      const product =
+        spiffe
+          ? 'Agent Identity (SPIFFE)'
+          : idOpt.id === 'id-custom-sa-secret'
+            ? 'Custom Service Account'
+            : idOpt.id === 'id-gke-wif'
+              ? 'GKE Workload Identity'
+              : idOpt.id === 'id-external-wif'
+                ? 'External WIF Pool'
+                : idOpt.shortName;
+      const sub =
+        rec('identity').verdict === 'defer'
+          ? 'Default SA (rebuild later)'
+          : spiffe
+            ? 'principal:// · OIDC JWT'
+            : inputs.idpStack === 'byo-idp'
+              ? 'Fed. w/ Okta / Entra ID'
+              : 'Secretless Federated IAM';
+      return {
+        title: 'Agent Identity',
+        product,
+        sub,
+        stateCls: stateOf('identity'),
+        ...statusPill('identity'),
+      };
+    }
+    case 'idp-byo':
+      return {
+        title: 'BYO IdP',
+        product: 'Okta / Entra ID',
+        sub: 'Workforce (1k/m) · WIF',
+        stateCls: 'is-byo',
+        badge: 'BYO 3P',
+        badgeTone: 'warn',
+      };
+    case 'auth-manager': {
+      const stage = decisions.auth.availability.stage;
+      const blocked = Boolean(decisions.auth.availability.blocked);
+      const sub = inputs.creds === 'user' ? 'Brokered 3LO · Built-in Vault' : 'Brokered 2LO/Key · Built-in';
+      return {
+        title: 'Auth Manager',
+        product: 'Agent Auth Manager',
+        sub,
+        stateCls: blocked ? 'is-unavailable' : 'is-recommended',
+        ...(blocked ? { badge: 'Blocked', badgeTone: /** @type {const} */ ('err') } : stage === 'preview' ? { badge: 'Preview', badgeTone: /** @type {const} */ ('info') } : {}),
+      };
+    }
+    case 'secret-manager': {
+      const reason =
+        inputs.modelMode === 'external-llm'
+          ? '99.95% SLA · External LLM Key'
+          : inputs.encryption === 'ekm'
+            ? '99.95% SLA · EKM Secrets'
+            : inputs.creds === 'none'
+              ? '99.95% SLA · App Secrets'
+              : '99.95% SLA · Static Keys';
+      return {
+        title: 'Secret Manager',
+        product: 'Secret Manager (Regional)',
+        sub: reason,
+        stateCls: 'is-recommended',
+      };
+    }
+    case 'hashicorp-vault':
+      return {
+        title: 'HashiCorp Vault',
+        product: 'HashiCorp Vault (BYO)',
+        sub: 'SPIFFE/OIDC JWT · Lease',
+        stateCls: 'is-byo',
+        badge: 'BYO 3P',
+        badgeTone: 'warn',
+      };
+    case 'kms-ekm': {
+      const isEkm = inputs.encryption === 'ekm';
+      return {
+        title: isEkm ? 'Cloud EKM' : 'Cloud KMS',
+        product: isEkm ? 'External Key Manager' : 'Customer-Managed Keys',
+        sub: isEkm ? 'Fortanix · Futurex · Thales' : '>=99.99% HSM / CMEK',
+        stateCls: 'is-recommended',
+        badge: isEkm ? 'EKM' : 'CMEK',
+        badgeTone: isEkm ? 'warn' : 'info',
+      };
+    }
+    case 'sessions':
+      return {
+        title: 'Sessions',
+        product: 'Agent Platform Sessions',
+        sub: 'Short-term · 365d TTL',
+        stateCls: stateOf('memory'),
+      };
+    case 'memory-bank':
+      return {
+        title: 'Memory Bank',
+        product: 'Vertex AI Memory Bank',
+        sub: 'Long-term · us/eu pair',
+        stateCls: stateOf('memory'),
+        ...statusPill('memory'),
+      };
+    case 'spanner-dr':
+      return {
+        title: 'Spanner DR',
+        product: 'Cloud Spanner / Firestore',
+        sub: '>=99.999% SLA · Multi-Reg.',
+        stateCls: 'is-recommended',
+        badge: 'DR State',
+        badgeTone: 'info',
+      };
+    case 'sandbox-exec':
+      return {
+        title: 'Agent Sandbox',
+        product: 'Code & Browser Sandbox',
+        sub: 'No Inherited ID · PSC-I + NAT',
+        stateCls: 'is-recommended',
+      };
+    case 'access-uap':
+      return {
+        title: 'Access (UAP)',
+        product: 'IAM Unified Access',
+        sub: 'Global Policy → Egress',
+        stateCls: 'is-recommended',
+      };
+    case 'rag-grounding': {
+      const m = inputs.ragMode;
+      if (m === 'rag-engine') {
+        return {
+          title: 'RAG Engine',
+          product: 'Vertex AI RAG Engine',
+          sub: 'RagManagedDb · No AXT/Res.',
+          stateCls: stateOf('tools'),
+          ...statusPill('tools'),
+        };
+      }
+      if (m === 'google-search') {
+        return {
+          title: 'Google Search',
+          product: 'Web Search Grounding',
+          sub: 'Live public web · No PII',
+          stateCls: stateOf('tools'),
+        };
+      }
+      if (m === 'byo-vector') {
+        return {
+          title: 'BYO Vector DB',
+          product: 'AlloyDB ScaNN / Spanner',
+          sub: 'SQL + Vector + Row RLS',
+          stateCls: 'is-recommended',
+          badge: 'Customer DB',
+          badgeTone: 'info',
+        };
+      }
+      return {
+        title: 'Agent Search',
+        product: 'Vertex AI Search (ACLs)',
+        sub: '99.9% SLA · us/eu/global',
+        stateCls: stateOf('tools'),
+      };
+    }
+    case 'catalog': {
+      const toolsOpt = opt('tools');
+      const product = toolsOpt.id === 'tools-apigee-mcp' ? 'Apigee API Hub' : 'Agent Registry';
+      const sub = inGcp && inputs.host === 'runtime' ? 'Auto-indexed · Auth Bind' : 'Manual directory · Auth Bind';
+      return {
+        title: 'Catalog',
+        product,
+        sub,
+        stateCls: stateOf('tools'),
+      };
+    }
+    case 'cloud-trace-log':
+      return {
+        title: 'Cloud Trace',
+        product: 'Cloud Trace & Logging',
+        sub: 'OTLP Spans · Audit Logs',
+        stateCls: decisions.telemetry.included ? 'is-recommended' : stateOf('eval'),
+        ...(decisions.telemetry.availability.stage === 'preview' ? { badge: 'Preview', badgeTone: 'info' } : {}),
+      };
+    case 'eval-engine': {
+      const ev = opt('eval');
+      const product = inputs.evalMode === 'online-offline' ? 'Vertex AI Agent Eval' : 'Offline CI/CD Evals';
+      const sub = ev.id === 'eval-otlp-genai' ? 'GenAI client.evals' : 'Trajectories & Safety';
+      return {
+        title: 'Evaluations',
+        product,
+        sub,
+        stateCls: stateOf('eval'),
+      };
+    }
+    case 'log-router-pubsub':
+      return {
+        title: 'Log Router',
+        product: 'Log Router → Pub/Sub',
+        sub: 'Dataflow Export Stream',
+        stateCls: 'is-recommended',
+        badge: 'Export',
+        badgeTone: 'info',
+      };
+    case 'external-siem':
+      return {
+        title: 'External SIEM',
+        product: 'Datadog / Splunk SIEM',
+        sub: 'HTTP Event Collector',
+        stateCls: 'is-byo',
+        badge: 'BYO 3P',
+        badgeTone: 'warn',
+      };
+    default:
+      return {
+        title: PILLAR_NAMES[pillarOfComponent(id, inputs)].short,
+        product: opt(pillarOfComponent(id, inputs)).shortName,
+        sub: '',
+        stateCls: stateOf(pillarOfComponent(id, inputs)),
+      };
+  }
+}
+
+/**
+ * Resolves destination posture detail for Destination rows without clipping.
+ * @param {Destination} dest
+ * @param {Plan} plan
+ * @returns {string}
+ */
+function destinationDisplayLabel(dest, plan) {
+  const id = DEST_NODES[dest.kind];
+  if (id === 'model-endpoint') {
+    const mode = plan.inputs.modelMode;
+    if (mode === 'gemini-pt') return 'Gemini PT (us/eu · PSC)';
+    if (mode === 'gemini-global') return 'Gemini Global Endpoint';
+    if (mode === 'model-garden-3p') return 'Model Garden 3P MaaS';
+    if (mode === 'external-llm') return 'External LLM API (HTTPS)';
+    return 'Gemini Regional · Res.';
+  }
+  if (id === 'tools-mcp') return `${dest.label} (MCP)`;
+  if (id === 'dest:a2a') return `${dest.label} (A2A)`;
+  if (id === 'dest:api') return `${dest.label} (REST)`;
+  return 'Google Cloud Data (BQ/GCS)';
 }
 
 /**
@@ -550,22 +932,30 @@ function edgeRouterBoxes(plan) {
 export function createStage(actions) {
   /** @type {Model | null} */
   let model = null;
-  /** @type {SvgNodeId | null} */
+  /** @type {ComponentId | PillarId | null} */
   let hovered = null;
-  /** @type {Map<SvgNodeId, SVGGElement>} */
+  /** @type {Map<ComponentId | PillarId, SVGGElement>} */
   const nodeMap = new Map();
   /** @type {SVGGElement[]} */
   let wireGroups = [];
   const mobileQuery = window.matchMedia('(max-width: 860px)');
   let isMobile = mobileQuery.matches;
 
+  // Pan & Zoom state
+  let currentVw = 1600;
+  let currentVh = 860;
+  let zoomMode = /** @type {'fit' | 'custom'} */ ('fit');
+  let scale = 1;
+  let panX = 0;
+  let panY = 0;
+
   const svg = /** @type {SVGSVGElement} */ (
     svgEl('svg', {
       class: 'arch-svg',
-      viewBox: isMobile ? '0 0 336 960' : '0 0 960 500',
+      viewBox: '0 0 1600 860',
       preserveAspectRatio: 'xMidYMid meet',
       role: 'group',
-      'aria-label': 'Layered Google Cloud Reference Architecture. Select any pillar or destination to explain it.',
+      'aria-label': 'Google Cloud Reference Architecture diagram. Click any component to inspect it.',
     })
   );
 
@@ -599,8 +989,8 @@ export function createStage(actions) {
     if (next === last) stopPlay();
     if (next !== model.ui.hop) actions.setUi({ hop: next });
   };
-  const back = h('button', { type: 'button', class: 'icon-button', 'aria-label': 'Back one step', title: 'Back (←)', onclick: () => move(-1) }, icon('back'));
-  const forward = h('button', { type: 'button', class: 'icon-button', 'aria-label': 'Next step', title: 'Next (→)', onclick: () => move(1) }, icon('next'));
+  const back = h('button', { type: 'button', class: 'icon-button', 'aria-label': 'Back one step', title: 'Back', onclick: () => move(-1) }, icon('back'));
+  const forward = h('button', { type: 'button', class: 'icon-button', 'aria-label': 'Next step', title: 'Next', onclick: () => move(1) }, icon('next'));
   const count = h('span', { class: 'walk-count', 'aria-live': 'off' });
   const start = h(
     'button',
@@ -617,215 +1007,358 @@ export function createStage(actions) {
     h('span', { text: 'Follow a request' }),
   );
   play.addEventListener('click', () => {
-    if (playing) {
-      stopPlay();
-      return;
+    if (playing) stopPlay();
+    else {
+      playing = true;
+      setIcon(playIcon, 'pause');
+      play.setAttribute('aria-label', 'Pause');
+      play.title = 'Pause';
+      play.setAttribute('aria-pressed', 'true');
+      timer = window.setInterval(() => {
+        if (!model || model.ui.hop === null) return stopPlay();
+        if (model.ui.hop >= model.now.plan.flow.length - 1) return stopPlay();
+        move(1);
+      }, 2500);
     }
-    playing = true;
-    setIcon(playIcon, 'pause');
-    play.setAttribute('aria-label', 'Pause');
-    play.title = 'Pause';
-    play.setAttribute('aria-pressed', 'true');
-    timer = window.setInterval(() => move(1), PLAY_MS);
   });
-  const done = h(
+  const doneWalk = h(
     'button',
     {
       type: 'button',
       class: 'btn-text walk-done',
-      title: 'Stop following the request',
+      text: 'Done',
       onclick: () => {
         stopPlay();
         actions.setUi({ hop: null });
         start.focus();
       },
     },
-    h('span', { text: 'Done' }),
   );
-  const walking = h('div', { class: 'walk-steps', style: 'display: contents', hidden: true }, back, count, forward, play, done);
-  const walk = h(
-    'div',
-    {
-      class: 'walk',
-      role: 'group',
-      'aria-label': 'Follow a request',
-      onkeydown: (/** @type {KeyboardEvent} */ event) => {
-        if (!model || model.ui.hop === null) return;
-        if (event.key === 'ArrowRight') {
-          event.preventDefault();
-          move(1);
-        } else if (event.key === 'ArrowLeft') {
-          event.preventDefault();
-          move(-1);
-        }
-      },
-    },
-    start,
-    walking,
-  );
-  stopPlay();
+  const controls = h('div', { class: 'walk-controls', hidden: true }, back, play, count, forward, doneWalk);
+  const walk = h('div', { class: 'walk' }, start, controls);
 
-  // ----- caption -----
-  const captionGap = h('span', { class: 'caption-gap', text: 'Gap. ' });
+  // ----- pan & zoom controls inside viewport -----
+  const zoomFitBtn = h('button', {
+    type: 'button',
+    class: 'zoom-btn',
+    'aria-pressed': 'true',
+    title: 'Fit full diagram cleanly inside canvas',
+    text: 'Fit',
+    onclick: () => actions.zoomFit(),
+  });
+  const zoom100Btn = h('button', {
+    type: 'button',
+    class: 'zoom-btn',
+    'aria-pressed': 'false',
+    title: 'Zoom to 100% native typography (1:1)',
+    text: '100%',
+    onclick: () => actions.zoomReset(),
+  });
+  const zoomOutBtn = h(
+    'button',
+    {
+      type: 'button',
+      class: 'zoom-btn',
+      'aria-label': 'Zoom out',
+      title: 'Zoom out',
+      onclick: () => actions.setZoom(scale - 0.15),
+    },
+    icon('zoomOut'),
+  );
+  const zoomInBtn = h(
+    'button',
+    {
+      type: 'button',
+      class: 'zoom-btn',
+      'aria-label': 'Zoom in',
+      title: 'Zoom in',
+      onclick: () => actions.setZoom(scale + 0.15),
+    },
+    icon('zoomIn'),
+  );
+  const zoomBar = h('div', { class: 'zoom-bar', role: 'group', 'aria-label': 'Diagram zoom' }, zoomOutBtn, zoomFitBtn, zoom100Btn, zoomInBtn);
+
+  const presentExit = h(
+    'button',
+    {
+      type: 'button',
+      class: 'present-exit-chip',
+      title: 'Exit Present Mode (Esc)',
+      onclick: () => actions.togglePresent(false),
+    },
+    icon('exitPresent'),
+    h('span', { text: 'Exit Present (Esc)' }),
+  );
+
+  const canvas = h('div', { class: 'stage-canvas' }, svg, presentExit);
+
+  const applyTransform = () => {
+    if (isMobile && zoomMode === 'fit') {
+      svg.style.position = 'static';
+      svg.style.left = '';
+      svg.style.top = '';
+      svg.style.width = '100%';
+      svg.style.height = 'auto';
+      svg.style.maxWidth = '100%';
+      svg.style.maxHeight = 'none';
+      svg.style.transform = '';
+      zoomFitBtn.setAttribute('aria-pressed', 'true');
+      zoomFitBtn.textContent = 'Fit';
+      zoom100Btn.setAttribute('aria-pressed', 'false');
+      return;
+    }
+    svg.style.position = 'absolute';
+    svg.style.left = '50%';
+    svg.style.top = '50%';
+    svg.style.width = `${currentVw}px`;
+    svg.style.height = `${currentVh}px`;
+    svg.style.maxWidth = 'none';
+    svg.style.maxHeight = 'none';
+    svg.style.transform = `translate(calc(-50% + ${Math.round(panX)}px), calc(-50% + ${Math.round(panY)}px)) scale(${scale})`;
+    const pct = Math.round(scale * 100);
+    zoomFitBtn.setAttribute('aria-pressed', String(zoomMode === 'fit'));
+    zoomFitBtn.textContent = zoomMode === 'fit' ? `Fit (${pct}%)` : 'Fit';
+    zoom100Btn.setAttribute('aria-pressed', String(zoomMode === 'custom' && Math.abs(scale - 1) < 0.02));
+  };
+
+  const computeFitScale = () => {
+    const rect = canvas.getBoundingClientRect();
+    if (!rect.width || !rect.height) return 0.56;
+    const fit = Math.min((rect.width - 12) / currentVw, (rect.height - 12) / currentVh);
+    return Math.max(0.28, Math.min(1.25, Number(fit.toFixed(3))));
+  };
+
+  const zoomFit = () => {
+    zoomMode = 'fit';
+    panX = 0;
+    panY = 0;
+    scale = computeFitScale();
+    applyTransform();
+    return scale;
+  };
+
+  const setZoom = (/** @type {number} */ next) => {
+    zoomMode = 'custom';
+    scale = Math.max(0.35, Math.min(2.0, Number(next.toFixed(2))));
+    applyTransform();
+  };
+
+  const zoomReset = () => {
+    zoomMode = 'custom';
+    panX = 0;
+    panY = 0;
+    scale = 1;
+    applyTransform();
+  };
+
+  // Drag to pan (only activates after >=5px movement so normal node clicks fire cleanly)
+  let dragging = false;
+  let movedDrag = false;
+  let dragStartX = 0;
+  let dragStartY = 0;
+  let basePanX = 0;
+  let basePanY = 0;
+  let suppressNextClick = false;
+
+  canvas.addEventListener('pointerdown', (event) => {
+    if (event.button !== 0) return;
+    if (event.target instanceof Element && event.target.closest('.zoom-bar, .present-exit-chip')) return;
+    dragging = true;
+    movedDrag = false;
+    dragStartX = event.clientX;
+    dragStartY = event.clientY;
+    basePanX = panX;
+    basePanY = panY;
+  });
+  window.addEventListener('pointermove', (event) => {
+    if (!dragging) return;
+    const dx = event.clientX - dragStartX;
+    const dy = event.clientY - dragStartY;
+    if (!movedDrag && Math.hypot(dx, dy) >= 5) {
+      movedDrag = true;
+      zoomMode = 'custom';
+      canvas.classList.add('is-panning');
+    }
+    if (movedDrag) {
+      panX = basePanX + dx;
+      panY = basePanY + dy;
+      applyTransform();
+    }
+  });
+  window.addEventListener('pointerup', () => {
+    if (!dragging) return;
+    dragging = false;
+    canvas.classList.remove('is-panning');
+    if (movedDrag) {
+      suppressNextClick = true;
+      window.setTimeout(() => {
+        suppressNextClick = false;
+      }, 50);
+    }
+  });
+  canvas.addEventListener(
+    'wheel',
+    (event) => {
+      if (!(event.ctrlKey || event.metaKey)) return;
+      event.preventDefault();
+      const delta = event.deltaY < 0 ? 0.1 : -0.1;
+      actions.setZoom(scale + delta);
+    },
+    { passive: false },
+  );
+
+  if (typeof ResizeObserver !== 'undefined') {
+    const ro = new ResizeObserver(() => {
+      if (zoomMode === 'fit') {
+        scale = computeFitScale();
+        applyTransform();
+      }
+    });
+    ro.observe(canvas);
+  }
+
+  // ----- caption bar -----
   const captionTitle = h('span', { class: 'caption-title' });
   const captionText = h('span', { class: 'caption-text' });
+  const captionGap = h('span', { class: 'caption-gap', hidden: true, text: ' (not in the plan)' });
   const captionSource = h('button', {
     type: 'button',
     class: 'source',
+    hidden: true,
     text: 'Source',
     onclick: () => {
       const hop = currentHop();
-      if (hop) actions.showSources(captionSource, hop.sources);
+      if (hop && hop.sources.length > 0) actions.showSources(captionSource, hop.sources);
     },
   });
-  const caption = h(
-    'p',
-    { class: 'caption is-hint', 'aria-live': 'polite' },
-    h('span', null, captionGap, captionTitle, ' ', captionText, ' ', captionSource),
-  );
+  const caption = h('div', { class: 'caption is-hint', 'aria-live': 'polite' }, h('p', null, captionTitle, captionText, captionGap, ' ', captionSource));
 
-  /** @returns {Hop | null} */
-  const currentHop = () => {
-    if (!model || model.ui.hop === null) return null;
-    const flow = model.now.plan.flow;
-    return flow[Math.min(model.ui.hop, flow.length - 1)] ?? null;
-  };
+  const currentHop = () => (model && model.ui.hop !== null ? model.now.plan.flow[model.ui.hop] ?? null : null);
 
   /**
-   * Builds an interactive `<g role="button">` wrapper for any SVG node.
-   * @param {SvgNodeId} id
-   * @param {string} label
-   * @param {string} extraClass
+   * Creates an interactive SVG group for a unique `ComponentId` or fallback `PillarId`.
+   * @param {ComponentId | PillarId} id
+   * @param {string} ariaLabel
+   * @param {string} extraCls
    * @returns {SVGGElement}
    */
-  const makeNodeGroup = (id, label, extraClass = '') => {
+  const makeNodeGroup = (id, ariaLabel, extraCls = '') => {
+    const pillar = model ? pillarOfComponent(id, model.now.inputs) : 'deploy';
     const g = /** @type {SVGGElement} */ (
       svgEl('g', {
-        class: `svg-node ${TONES[id] ?? 'tone-dest'} ${extraClass}`.trim(),
-        role: 'button',
+        class: `svg-node ${PILLAR_TONE[pillar]} ${extraCls}`.trim(),
         tabindex: '0',
-        'aria-label': label,
-        'aria-pressed': String(model?.ui.selected === id),
-        'data-node': id,
+        role: 'button',
+        'aria-label': ariaLabel,
+        'aria-pressed': 'false',
+        'data-component': id,
       })
     );
     g.addEventListener('click', (event) => {
       event.stopPropagation();
-      actions.select(model?.ui.selected === id ? null : id);
+      if (suppressNextClick) return;
+      actions.select(id);
     });
     g.addEventListener('keydown', (event) => {
-      if (event.key === 'Enter' || event.key === ' ') {
-        event.preventDefault();
-        event.stopPropagation();
-        actions.select(model?.ui.selected === id ? null : id);
-      }
+      if (event.key !== 'Enter' && event.key !== ' ') return;
+      event.preventDefault();
+      actions.select(id);
     });
     g.addEventListener('pointerenter', () => actions.highlight(id));
     g.addEventListener('pointerleave', () => actions.highlight(null));
-    g.addEventListener('focus', () => actions.highlight(id));
-    g.addEventListener('blur', () => actions.highlight(null));
     nodeMap.set(id, g);
     return g;
   };
 
   /**
-   * Draws one Google Cloud Architecture product card at `(x, y, w, boxH)`.
-   * Clean 3-row template: (1) Category + status dot/non-default pill, (2) Icon + Product Name,
-   * (3) 1-line SLA/posture tag or warning link. Never renders a fake HA/DR box.
-   * @param {PillarId} pillarId
-   * @param {PillarRecommendation} rec
+   * Draws a zero-clip Google Cloud Architecture Center component card calibrated for DejaVu Sans export metrics.
+   * @param {ComponentId} id
    * @param {Plan} plan
-   * @param {Check[]} checks
    * @param {number} x
    * @param {number} y
    * @param {number} w
    * @param {number} boxH
-   * @param {{ titleOverride?: string, subOverride?: string }} [opts]
    * @returns {SVGGElement}
    */
-  const drawPillarBox = (pillarId, rec, plan, checks, x, y, w, boxH, opts = {}) => {
-    const opt = rec.selectedOption;
-    const isDefer = rec.verdict === 'defer';
-    const isUnavail = !opt.available;
-    const isPreview = opt.stage === 'preview' || opt.stage === 'limited';
-    const serious = checks.filter((c) => c.pillar === pillarId && c.level !== 'info');
-    const hasErr = serious.some((c) => c.level === 'error');
-    const hasWarn = serious.length > 0 && !hasErr;
-    const stateCls = isUnavail ? 'is-unavailable' : isDefer ? 'is-defer' : 'is-recommended';
-    const names = PILLAR_NAMES[pillarId];
-    const aria = `${names.title}: ${VERDICT_WORDS[rec.verdict]}, ${opt.name}. ${STAGE_WORDS[opt.stage]}. ${opt.summary}${
-      serious.length ? ` ${serious.map((c) => c.title).join('. ')}.` : ''
-    }`;
-    const g = makeNodeGroup(pillarId, aria, stateCls);
-    g.append(svgEl('title', undefined, aria));
-
-    const box = svgEl('rect', { x, y, width: w, height: boxH, rx: 6, class: 'svg-box' });
-    if (pillarId === 'deploy' && plan.inputs.host === 'other') {
-      box.setAttribute('stroke-dasharray', '5 3');
-    }
-    g.append(box, leftAccentBar(x, y, boxH, 4.5));
-
-    // Row 1: Category short title + minimal status dot (or badge strictly for non-default states).
-    const isCustom = rec.override !== 'auto';
-    const hasBadge = isUnavail || isDefer || isPreview || isCustom;
-    const badgeW = isUnavail ? 66 : isDefer ? 52 : 50;
-    const rawTitle = opts.titleOverride ?? names.short;
-    const titleMax = Math.max(8, Math.floor((w - 22 - (hasBadge ? badgeW : 12)) / 7.2));
-    g.append(svgEl('text', { x: x + 11, y: y + 18, class: 'svg-title' }, clipText(rawTitle, titleMax)));
-    if (hasBadge) {
-      const label = isUnavail ? 'Unavailable' : isDefer ? 'Deferred' : isCustom ? 'Custom' : opt.stage === 'limited' ? 'Limited' : 'Preview';
-      const cls = isUnavail ? 'svg-badge-err' : isDefer ? 'svg-badge-def' : 'svg-badge-info';
-      const tCls = isUnavail ? 'svg-badge-err-text' : isDefer ? 'svg-badge-def-text' : 'svg-badge-info-text';
-      const bx = x + w - badgeW - 7;
-      g.append(
-        svgEl('rect', { x: bx, y: y + 5, width: badgeW, height: 16, rx: 8, class: cls }),
-        svgEl('text', { x: bx + badgeW / 2, y: y + 16, 'text-anchor': 'middle', class: tCls }, label),
-      );
-    } else {
-      g.append(svgEl('circle', { cx: x + w - 13, cy: y + 13, r: 4, class: 'svg-status-dot' }));
+  const drawComponentCard = (id, plan, x, y, w, boxH) => {
+    const d = componentDisplay(plan, id);
+    const aria = `${d.title}: ${d.product}. ${d.sub}`;
+    const g = makeNodeGroup(id, aria, d.stateCls);
+    g.append(
+      svgEl('title', undefined, aria),
+      svgEl('rect', { x, y, width: w, height: boxH, rx: 6, class: 'svg-box' }),
+      leftAccentBar(x, y, boxH, 4.5),
+    );
+    if (d.stateCls === 'is-defer') {
+      g.append(svgEl('rect', { x: x + 4.5, y, width: w - 4.5, height: boxH, rx: 6, fill: 'url(#svg-hatch)', opacity: 0.25 }));
     }
 
-    // Row 2: Product glyph + Product name.
-    const glyphSize = boxH < 82 ? 18 : w >= 240 ? 22 : 20;
-    const glyphY = boxH < 82 ? y + 25 : y + 29;
-    g.append(drawGcpGlyph(pillarId, x + 11, glyphY, glyphSize));
-    const textX = x + 11 + glyphSize + 8;
-    const rightChars = Math.max(15, Math.floor((w - (glyphSize + 25)) / 6.6));
-    const nameY = boxH < 82 ? y + 36 : y + 40;
-
-    if (pillarId === 'deploy') {
-      const fw = capitalize(FRAMEWORK_SHORT[plan.inputs.framework]);
-      const hostLabelText = plan.inputs.host === 'other' ? 'Outside Google Cloud' : hostShort(plan.inputs.host);
-      const fwLines = wrapLines(`${fw} on ${hostLabelText}`, rightChars, 2);
-      g.append(textLines(textX, nameY, fwLines, 13.5, 'svg-label'));
-      const subText = opts.subOverride ?? (plan.inputs.host === 'other' ? `Control plane: ${plan.inputs.region}` : `Region: ${plan.inputs.region}`);
-      g.append(svgEl('text', { x: x + 11, y: y + boxH - 8, class: 'svg-micro-muted' }, clipText(subText, Math.floor((w - 20) / 5.8))));
+    if (w >= 460 && boxH < 64) {
+      const badgeW = d.badge ? Math.round(d.badge.length * 6.4 + 14) : 0;
+      const midY = Math.round(y + boxH / 2);
+      g.append(drawGcpGlyph(id, x + 12, midY - 10, 20));
+      g.append(svgEl('text', { x: x + 40, y: y + 20, class: 'svg-title' }, d.title));
+      g.append(svgEl('text', { x: x + 40, y: y + 38, class: 'svg-label' }, d.product));
+      if (d.sub) {
+        const subX = Math.round(x + w * 0.34);
+        const subMax = Math.max(24, Math.floor((w - (subX - x) - badgeW - 32) / 6.2));
+        g.append(svgEl('text', { x: subX, y: midY + 4, class: 'svg-sub' }, clipText(d.sub, subMax)));
+      }
+      if (d.badge) {
+        const cls = d.badgeTone === 'err' ? 'svg-badge-err' : d.badgeTone === 'warn' ? 'svg-badge-warn' : d.badgeTone === 'def' ? 'svg-badge-def' : 'svg-badge-info';
+        const tCls = d.badgeTone === 'err' ? 'svg-badge-err-text' : d.badgeTone === 'warn' ? 'svg-badge-warn-text' : d.badgeTone === 'def' ? 'svg-badge-def-text' : 'svg-badge-info-text';
+        const bx = x + w - badgeW - 10;
+        g.append(
+          svgEl('rect', { x: bx, y: midY - 8, width: badgeW, height: 16, rx: 8, class: cls }),
+          svgEl('text', { x: bx + badgeW / 2, y: midY + 3, 'text-anchor': 'middle', class: tCls }, d.badge),
+        );
+      } else {
+        g.append(svgEl('circle', { cx: x + w - 14, cy: midY, r: 4, class: 'svg-status-dot' }));
+      }
       return g;
     }
 
-    const productText = opts.subOverride ?? opt.shortName;
-    const productLines = wrapLines(productText, rightChars, boxH < 72 ? 1 : 2);
-    g.append(textLines(textX, nameY, productLines, 13.5, 'svg-label'));
+    const badgeW = d.badge ? Math.round(d.badge.length * 6.4 + 14) : 0;
+    const titleMax = Math.max(9, Math.floor((w - 22 - (badgeW ? badgeW + 8 : 14)) / 8.0));
+    g.append(svgEl('text', { x: x + 11, y: y + 19, class: 'svg-title' }, clipText(d.title, titleMax)));
 
-    if (boxH >= 80) {
-      if (hasErr || hasWarn) {
-        const alertText = `${serious.length} ${hasErr ? 'error' : serious.length === 1 ? 'warning' : 'warnings'} · inspect`;
-        g.append(
-          svgEl('circle', { cx: x + 16, cy: y + boxH - 11, r: 4.8, class: hasErr ? 'svg-badge-err' : 'svg-badge-warn' }),
-          svgEl('text', { x: x + 16, y: y + boxH - 8, 'text-anchor': 'middle', class: hasErr ? 'svg-badge-err-text' : 'svg-badge-warn-text' }, '!'),
-          svgEl('text', { x: x + 24, y: y + boxH - 8, class: hasErr ? 'svg-badge-err-text' : 'svg-badge-warn-text' }, alertText),
-        );
+    if (d.badge) {
+      const cls = d.badgeTone === 'err' ? 'svg-badge-err' : d.badgeTone === 'warn' ? 'svg-badge-warn' : d.badgeTone === 'def' ? 'svg-badge-def' : 'svg-badge-info';
+      const tCls = d.badgeTone === 'err' ? 'svg-badge-err-text' : d.badgeTone === 'warn' ? 'svg-badge-warn-text' : d.badgeTone === 'def' ? 'svg-badge-def-text' : 'svg-badge-info-text';
+      const bx = x + w - badgeW - 7;
+      g.append(
+        svgEl('rect', { x: bx, y: y + 6, width: badgeW, height: 16, rx: 8, class: cls }),
+        svgEl('text', { x: bx + badgeW / 2, y: y + 17, 'text-anchor': 'middle', class: tCls }, d.badge),
+      );
+    } else {
+      g.append(svgEl('circle', { cx: x + w - 13, cy: y + 14, r: 4, class: 'svg-status-dot' }));
+    }
+
+    const glyphSize = boxH < 72 ? 18 : 20;
+    const glyphY = boxH < 72 ? y + 26 : y + 30;
+    g.append(drawGcpGlyph(id, x + 11, glyphY, glyphSize));
+
+    const textX = x + 11 + glyphSize + 8;
+    const prodMax = Math.max(12, Math.floor((w - (glyphSize + 30)) / 7.9));
+    const lines = wrapLines(d.product, prodMax, boxH < 72 ? 1 : 2);
+    const prodY = boxH < 72 ? y + 39 : lines.length > 1 ? y + 40 : y + 45;
+    g.append(textLines(textX, prodY, lines, 14.5, 'svg-label'));
+
+    if (d.sub && boxH >= 66) {
+      const subMax = Math.max(16, Math.floor((w - 22) / 6.3));
+      if (boxH >= 122 && d.sub.length > subMax) {
+        const subLines = wrapLines(d.sub, subMax, 2);
+        g.append(textLines(x + 11, y + boxH - 22, subLines, 13, 'svg-micro-muted'));
       } else {
-        g.append(svgEl('text', { x: x + 11, y: y + boxH - 8, class: 'svg-micro-muted' }, compactCardTag(pillarId, rec, plan)));
+        g.append(svgEl('text', { x: x + 11, y: y + boxH - 9, class: 'svg-micro-muted' }, clipText(d.sub, subMax)));
       }
     }
     return g;
   };
 
   /**
-   * Draws an informative mirrored standby service card inside the secondary region container.
-   * Clicking selects `resilience` or the pillar's primary control explanation cleanly.
-   * @param {SvgNodeId} glyphId
+   * Mirrored standby region card (zero ComponentId collisions with Primary Region).
+   * @param {ComponentId} glyphId
    * @param {string} title
    * @param {string} product
    * @param {string} meta
@@ -833,124 +1366,51 @@ export function createStage(actions) {
    * @param {number} y
    * @param {number} w
    * @param {number} boxH
-   * @returns {SVGGElement}
    */
   const drawStandbyCard = (glyphId, title, product, meta, x, y, w, boxH) => {
-    const g = svgEl('g', { class: `svg-node ${TONES[glyphId] ?? 'tone-dest'}` });
-    const lines = wrapLines(product, Math.max(13, Math.floor((w - 48) / 6.9)), 2);
+    const pillar = model ? pillarOfComponent(glyphId, model.now.inputs) : 'resilience';
+    const g = svgEl('g', { class: `svg-node ${PILLAR_TONE[pillar]}` });
+    const lines = wrapLines(product, Math.max(12, Math.floor((w - 46) / 7.9)), 2);
     g.append(
       svgEl('rect', { x, y, width: w, height: boxH, rx: 6, class: 'svg-mirror-box' }),
-      svgEl('text', { x: x + 10, y: y + 17, class: 'svg-title' }, title),
-      drawGcpGlyph(glyphId, x + 10, y + 23, 18),
-      textLines(x + 34, lines.length > 1 ? y + 32 : y + 36, lines, 12.5, 'svg-label'),
-      svgEl('text', { x: x + 10, y: y + boxH - 7, class: 'svg-micro-muted' }, clipText(meta, Math.floor((w - 22) / 5.7))),
+      svgEl('text', { x: x + 11, y: y + 19, class: 'svg-title' }, clipText(title, Math.floor((w - 22) / 7.9))),
+      drawGcpGlyph(glyphId, x + 11, y + 29, 18),
+      textLines(x + 37, lines.length > 1 ? y + 39 : y + 43, lines, 14, 'svg-label'),
+      svgEl('text', { x: x + 11, y: y + boxH - 9, class: 'svg-micro-muted' }, clipText(meta, Math.floor((w - 22) / 6.3))),
     );
-    return /** @type {SVGGElement} */ (g);
-  };
-
-  /**
-   * Draws a clickable resilience topology / discrete Global Edge service row (`data-node="resilience"`).
-   * Single-region draws a compact Availability Topology card; multi-region splits 1 GCP service per box
-   * connected left-to-right with arrows (`[Cloud Armor] -> [Global External ALB] -> ...`).
-   * @param {Plan} plan
-   * @param {number} x
-   * @param {number} y
-   * @param {number} w
-   * @param {number} boxH
-   * @param {{ compact?: boolean }} [opts]
-   * @returns {SVGGElement}
-   */
-  const drawEdgeOrTopologyBand = (plan, x, y, w, boxH, opts = {}) => {
-    const rec = plan.pillars.resilience;
-    const r = plan.resilience;
-    const spec = edgeRouterBoxes(plan);
-    const aria = `Topology and Availability: ${spec.compactTitle}. Verified SLA: ${r.verifiedSla}`;
-    const g = makeNodeGroup('resilience', aria, rec.verdict === 'defer' ? 'is-defer' : 'is-recommended');
-    g.append(svgEl('title', undefined, aria));
-
-    if (opts.compact) {
-      g.append(svgEl('rect', { x, y, width: w, height: boxH, rx: 6, class: 'svg-box' }), leftAccentBar(x, y, boxH, 4.5));
-      const compactTitle = plan.multiRegionActive ? clipText(spec.compactTitle, 34) : r.criticality === 'tier3' ? 'Single-region dev' : 'Single-region multi-zone';
-      g.append(
-        drawGcpGlyph('resilience', x + 11, y + 12, 20),
-        svgEl('text', { x: x + 39, y: y + 21, class: 'svg-title' }, plan.multiRegionActive ? 'Global Edge & Failover' : 'Availability Topology'),
-        svgEl('text', { x: x + 39, y: y + 36, class: 'svg-label' }, compactTitle),
-        svgEl('text', { x: x + 11, y: y + boxH - 11, class: 'svg-micro-muted' }, `${r.rpoTarget} · ${r.rtoTarget} · ${compactCardTag('resilience', rec, plan)}`),
-      );
-      return g;
-    }
-
-    // Multi-region discrete GCP service boxes (1 component per box, connected left -> right)
-    const boxes = spec.boxes;
-    const gap = boxes.length === 2 ? 18 : 14;
-    const boxWidths =
-      boxes.length === 2
-        ? [226, w - 226 - gap]
-        : [162, 206, w - 162 - 206 - 2 * gap];
-    let curX = x;
-    boxes.forEach((b, idx) => {
-      const bw = boxWidths[idx] ?? 220;
-      const pw = b.pill ? Math.round(b.pill.length * 5.8 + 14) : 0;
-      const titleMaxC = Math.max(12, Math.floor((bw - 49 - (pw ? pw + 10 : 0)) / 7.2));
-      g.append(
-        svgEl('rect', { x: curX, y, width: bw, height: boxH, rx: 6, class: 'svg-box' }),
-        leftAccentBar(curX, y, boxH, 4.5),
-        drawGcpGlyph(b.glyph, curX + 11, y + Math.round((boxH - 22) / 2), 22),
-        svgEl('text', { x: curX + 41, y: y + 23, class: 'svg-title' }, clipText(b.name, titleMaxC)),
-        svgEl('text', { x: curX + 41, y: y + 40, class: 'svg-sub' }, clipText(b.sub, Math.floor((bw - 50) / 5.9))),
-      );
-      if (b.pill) {
-        const cls = b.warn ? 'svg-badge-warn' : 'svg-badge-info';
-        const tCls = b.warn ? 'svg-badge-warn-text' : 'svg-badge-info-text';
-        g.append(
-          svgEl('rect', { x: curX + bw - pw - 8, y: y + 8, width: pw, height: 16, rx: 8, class: cls }),
-          svgEl('text', { x: curX + bw - pw / 2 - 8, y: y + 19, 'text-anchor': 'middle', class: tCls }, b.pill),
-        );
-      }
-      if (idx < boxes.length - 1) {
-        const midY = y + Math.round(boxH / 2);
-        g.append(
-          svgEl('path', {
-            d: `M ${curX + bw} ${midY} L ${curX + bw + gap - 2} ${midY}`,
-            class: 'svg-wire-flow',
-            'marker-end': 'url(#arrow-primary)',
-          }),
-        );
-      }
-      curX += bw + gap;
-    });
     return g;
   };
 
   /**
-   * Draws a destination Google Cloud / external service card with Allowed / Screened / Judged cover dots.
+   * Renders a discrete destination card inside Zone 3 (`model-endpoint`, `tools-mcp`, `dest:a2a`, `dest:api`, `dest:data`).
    * @param {Destination} dest
+   * @param {Plan} plan
    * @param {number} x
    * @param {number} y
    * @param {number} w
    * @param {number} rowH
-   * @returns {SVGGElement}
    */
-  const drawDestNode = (dest, x, y, w, rowH) => {
+  const drawDestNode = (dest, plan, x, y, w, rowH) => {
     const id = DEST_NODES[dest.kind];
     const spoken = /** @type {const} */ (['allowed', 'screened', 'judged'])
       .filter((k) => dest.covers[k].mark !== 'na')
       .map((k) => `${COVER_NAMES[k].head}: ${MARK_WORDS[dest.covers[k].mark]}`);
-    const aria = `${dest.label}. ${spoken.join(', ')}`;
+    const label = destinationDisplayLabel(dest, plan);
+    const aria = `${label}. ${spoken.join(', ')}`;
     const g = makeNodeGroup(id, aria, 'is-dest');
     g.append(
       svgEl('title', undefined, aria),
       svgEl('rect', { x, y, width: w, height: rowH, rx: 6, class: 'svg-box' }),
-      leftAccentBar(x, y, rowH, 4),
+      leftAccentBar(x, y, rowH, 4.5),
     );
-    const gSize = rowH < 42 ? 16 : 18;
-    g.append(drawGcpGlyph(id, x + 8, Math.round(y + (rowH - gSize) / 2), gSize));
+    const gSize = rowH < 54 ? 18 : 20;
+    g.append(drawGcpGlyph(id, x + 11, Math.round(y + (rowH - gSize) / 2), gSize));
 
-    const labelX = x + 8 + gSize + 6;
-    const maxC = Math.max(10, Math.floor((w - (8 + gSize + 6 + 68)) / 6.5));
-    const labelLines = wrapLines(dest.label, maxC, rowH < 44 ? 1 : 2);
-    const labelY = labelLines.length > 1 ? y + Math.round(rowH / 2 - 4) : Math.round(y + rowH / 2 + 4);
-    g.append(textLines(labelX, labelY, labelLines, 14, 'svg-label'));
+    const labelX = x + 11 + gSize + 8;
+    const maxC = Math.max(12, Math.floor((w - (11 + gSize + 8 + 72)) / 7.4));
+    const lines = wrapLines(label, maxC, rowH < 52 ? 1 : 2);
+    const labelY = lines.length > 1 ? y + Math.round(rowH / 2 - 4) : Math.round(y + rowH / 2 + 4);
+    g.append(textLines(labelX, labelY, lines, 14.5, 'svg-label'));
 
     const cols = [x + w - 58, x + w - 36, x + w - 14];
     const cy = Math.round(y + rowH / 2);
@@ -963,548 +1423,1347 @@ export function createStage(actions) {
   };
 
   /**
-   * Renders the single-region desktop (960x500) Google Cloud Reference Architecture.
-   * No fake "HA and DR" card; shows single-region zone + global Control & Observability band.
+   * Returns discrete active destinations (`model`, `mcp`, `agent`, `api`, `google`) without merging.
    * @param {Plan} plan
-   * @param {Check[]} checks
    */
-  const renderSingleDesktop = (plan, checks) => {
-    svg.setAttribute('viewBox', '0 0 960 500');
-    const style = svgEl('style', { 'data-svg-styles': '' }, SVG_CSS);
-    svg.replaceChildren(style, renderDefs(), svgEl('rect', { x: 0, y: 0, width: 960, height: 500, class: 'svg-bg' }));
+  const listDestinations = (plan) => plan.destinations.filter((d) => d.kind !== 'platform' && d.kind !== 'blocked');
 
-    const inGcp = plan.inputs.host !== 'other';
+  /**
+   * Renders the Caller card cleanly in Client Zone with optional 3LO consent callout.
+   * @param {Plan} plan
+   * @param {number} x
+   * @param {number} y
+   * @param {number} w
+   * @param {number} boxH
+   */
+  const drawCallerCard = (plan, x, y, w, boxH) => {
+    const callerLabel = CALLER_WORDS[plan.inputs.callers].node;
+    const auth3lo = plan.inputs.creds === 'user' && stageVisibility(plan).hasAuthManager;
+    const aria = `Caller: ${callerLabel}${auth3lo ? ' (3LO OAuth Consent UI)' : ''}`;
+    const g = makeNodeGroup('caller', aria, 'is-plain');
+    const cx = Math.round(x + w / 2);
+    g.append(
+      svgEl('title', undefined, aria),
+      svgEl('rect', { x, y, width: w, height: boxH, rx: 6, class: 'svg-box' }),
+      leftAccentBar(x, y, boxH, 4.5),
+      drawGcpGlyph('caller', cx - 11, y + 14, 22),
+      svgEl('text', { x: cx, y: y + 52, 'text-anchor': 'middle', class: 'svg-title' }, 'Caller'),
+      textLines(cx, y + 72, wrapLines(callerLabel, Math.floor((w - 20) / 6.8), 2), 14.5, 'svg-sub'),
+    );
+    for (const t of Array.from(g.querySelectorAll('.svg-sub'))) t.setAttribute('text-anchor', 'middle');
+    if (auth3lo) {
+      g.append(
+        svgEl('rect', { x: cx - 54, y: y + boxH - 24, width: 108, height: 16, rx: 8, class: 'svg-badge-info' }),
+        svgEl('text', { x: cx, y: y + boxH - 13, 'text-anchor': 'middle', class: 'svg-badge-info-text' }, '3LO Consent UI'),
+      );
+    }
+    return g;
+  };
+
+  /**
+   * Renders the Resilience & SLA card (`data-pillar="resilience"`).
+   * @param {Plan} plan
+   * @param {number} x
+   * @param {number} y
+   * @param {number} w
+   * @param {number} boxH
+   */
+  const drawResilienceCard = (plan, x, y, w, boxH) => {
+    const r = plan.resilience;
+    const resRec = plan.pillars.resilience;
+    const resG = makeNodeGroup('resilience', `Resilience HA/DR: ${r.topologyLabel}. ${r.verifiedSla}`, resRec.verdict === 'defer' ? 'is-defer' : 'is-recommended');
+    resG.removeAttribute('data-component');
+    resG.setAttribute('data-pillar', 'resilience');
+    const topoShort = r.topologyLabel
+      .replace(' High Availability (HA)', ' HA')
+      .replace(' or failover', '');
+    const topoLines = wrapLines(topoShort, Math.max(15, Math.floor((w - 50) / 7.7)), 2);
+    const slaText = (r.verifiedSla || r.haLabel)
+      .replace(/Service Level\s*Agreement \(SLA\)/g, 'SLA')
+      .replace(' for Agent Runtime or Agent Gateway', ' (Runtime/Gateway)')
+      .replace('Regional/Autopilot control plane SLA', 'SLA')
+      .replace('Multi-Cluster Gateway', 'Multi-Cluster GW');
+    const slaMax = Math.max(18, Math.floor((w - 22) / 6.1));
+    const slaLines = wrapLines(slaText, slaMax, 2);
+    const bpY = Math.max(y + 66, y + boxH - (slaLines.length > 1 ? 37 : 26));
+    resG.append(
+      svgEl('rect', { x, y, width: w, height: boxH, rx: 6, class: 'svg-box' }),
+      leftAccentBar(x, y, boxH, 4.5),
+      svgEl('circle', { cx: x + w - 13, cy: y + 14, r: 4, class: 'svg-status-dot' }),
+      svgEl('text', { x: x + 11, y: y + 19, class: 'svg-title' }, 'Resilience & SLA'),
+      drawGcpGlyph('resilience', x + 11, y + 30, 20),
+      textLines(x + 39, y + 39, topoLines, 14, 'svg-label'),
+      svgEl('text', { x: x + 11, y: bpY, class: 'svg-sub' }, `Blueprint: ${r.rpoTarget} / ${r.rtoTarget}`),
+      textLines(x + 11, bpY + 14, slaLines, 12, 'svg-micro-muted'),
+    );
+    return resG;
+  };
+
+  /**
+   * Returns crisp federated auth wire text based on the chosen workload identity option.
+   * @param {ComponentId} leftNode
+   * @param {Plan} plan
+   */
+  const federatedLabelFor = (leftNode, plan) => {
+    const idOpt = plan.pillars.identity.selectedOption;
+    if (idOpt.id === 'id-agent-identity' || idOpt.id === 'id-agent-identity-secret') return 'SPIFFE · OIDC';
+    if (leftNode === 'hashicorp-vault') return 'OIDC JWT';
+    return 'IAM ID';
+  };
+
+  /**
+   * Single-Region Enterprise Desktop View (`1600x*`, dynamic height):
+   * - Uses understated Google Cloud Architecture Center horizontal spanning planes:
+   *   `GLOBAL EDGE, INGRESS & GUARDRAILS`, `REGION`, `SECURITY, GOVERNANCE & ENCRYPTION`,
+   *   and `OBSERVABILITY, AUDIT & EVALUATION`.
+   * - Zero Ghost Boxes: omits bypassed/un-deployed rows and bands cleanly.
+   * @param {Plan} plan
+   */
+  const renderSingleDesktop = (plan) => {
+    const v = stageVisibility(plan);
     const fwShort = capitalize(FRAMEWORK_SHORT[plan.inputs.framework]);
-    const hostLabel = inGcp ? hostShort(plan.inputs.host) : 'Outside Google Cloud';
+    const hostLabel = v.inGcp ? hostShort(plan.inputs.host) : 'Outside Google Cloud';
+    const byoIdp = plan.inputs.idpStack === 'byo-idp';
 
     svg.setAttribute('data-export-title', `Google Cloud Reference Architecture · ${fwShort} on ${hostLabel} (${plan.inputs.region})`);
     svg.setAttribute(
       'data-export-subtitle',
-      `${CRITICALITY_SHORT[plan.inputs.criticality]} · Blueprint ${plan.resilience.rpoTarget} / ${plan.resilience.rtoTarget} (non-SLA) · ${compactCardTag('resilience', plan.pillars.resilience, plan)} · Checked ${CHECKED_ON}`,
+      `${CRITICALITY_SHORT[plan.inputs.criticality]} · ${plan.pillars.model.selectedOption.shortName} · ${plan.pillars.memory.selectedOption.shortName} · Blueprint ${plan.resilience.rpoTarget}/${plan.resilience.rtoTarget}`,
     );
 
-    // 1. Client zone
+    const colX = /** @type {const} */ ([308, 551, 794, 1037]);
+    const colW = 226;
+    /** @type {Record<string, { x: number, y: number, w: number, h: number }>} */
+    const pos = {};
+
+    // Pre-compute active cards & plane geometry dynamically so omitted planes leave zero dead gaps
+    /** @type {ComponentId[]} */
+    const edgeIds = [];
+    if (v.hasCloudArmor) edgeIds.push('cloud-armor');
+    if (v.hasApigeeEdge) edgeIds.push('apigee-edge');
+    if (v.hasGatewayIn) edgeIds.push('gateway-in');
+    if (v.hasModelArmor) edgeIds.push('model-armor');
+    if (v.hasSemanticGov) edgeIds.push('semantic-gov');
+
+    /** @type {ComponentId[]} */
+    const regRowARight = [];
+    if (v.hasSessions) regRowARight.push('sessions');
+    if (v.hasMemoryBank) regRowARight.push('memory-bank');
+    if (v.hasSpannerDr) regRowARight.push('spanner-dr');
+
+    /** @type {ComponentId[]} */
+    const regRowBRight = [];
+    if (v.hasAuthManager) regRowBRight.push('auth-manager');
+    if (v.hasHashiCorpVault) regRowBRight.push('hashicorp-vault');
+    else if (v.hasSecretManager) regRowBRight.push('secret-manager');
+
+    /** @type {ComponentId[]} */
+    const regRowCIds = [];
+    if (v.hasGatewayOut) regRowCIds.push('gateway-out');
+    if (plan.inputs.sandbox) regRowCIds.push('sandbox-exec');
+    if (v.hasRag) regRowCIds.push('rag-grounding');
+
+    /** @type {ComponentId[]} */
+    const govIds = [];
+    if (v.hasAccessUap) govIds.push('access-uap');
+    if (v.hasCatalog) govIds.push('catalog');
+    if (v.hasKmsEkm) govIds.push('kms-ekm');
+
+    /** @type {('resilience' | ComponentId)[]} */
+    const obsIds = ['resilience', 'cloud-trace-log'];
+    if (v.hasEvalEngine) obsIds.push('eval-engine');
+    if (v.hasSiem) obsIds.push('log-router-pubsub');
+
+    let curY = 48;
+    const edgeY = curY;
+    const edgeH = edgeIds.length > 0 ? 114 : 0;
+    if (edgeH > 0) curY += edgeH + 14;
+
+    const regY = curY;
+    const rowAY = regY + 28;
+    const rowBY = rowAY + 114;
+    const rowCY = regRowCIds.length > 0 ? rowBY + 114 : 0;
+    const regBottom = (rowCY || rowBY) + 96;
+    const regH = regBottom - regY;
+    curY = regBottom + 14;
+
+    const govY = curY;
+    const govH = govIds.length > 0 ? 108 : 0;
+    if (govH > 0) curY += govH + 14;
+
+    const obsY = curY;
+    const obsH = 148;
+    curY += obsH;
+
+    const gcpBottom = curY + 12;
+    const gcpH = gcpBottom - 12;
+    const footerY = gcpBottom + 10;
+    currentVw = 1600;
+    currentVh = Math.max(540, footerY + 46);
+    svg.setAttribute('viewBox', `0 0 ${currentVw} ${currentVh}`);
+    const style = svgEl('style', { 'data-svg-styles': '' }, SVG_CSS);
+    svg.replaceChildren(style, renderDefs(), svgEl('rect', { x: 0, y: 0, width: currentVw, height: currentVh, class: 'svg-bg' }));
+
+    // 1. CLIENT ZONE (x=16..244, w=228)
     svg.append(
-      svgEl('rect', { x: 6, y: 10, width: 112, height: 438, rx: 8, class: 'svg-ext-zone' }),
-      svgEl('text', { x: 13, y: 26, class: 'svg-zone-title' }, 'CLIENT'),
+      svgEl('rect', { x: 16, y: 12, width: 228, height: gcpH, rx: 8, class: 'svg-ext-zone' }),
+      svgEl('text', { x: 26, y: 30, class: 'svg-zone-title' }, 'CLIENT'),
     );
-
-    // 2. Google Cloud outer zone
-    svg.append(
-      svgEl('rect', { x: 138, y: 10, width: 594, height: 438, rx: 8, class: 'svg-gcp-zone' }),
-      svgEl('path', { d: 'M 138 34 L 138 18 Q 138 10 146 10 L 724 10 Q 732 10 732 18 L 732 34 Z', class: 'svg-gcp-header' }),
-      svgEl('circle', { cx: 150, cy: 22, r: 2.3, fill: '#ea4335' }),
-      svgEl('circle', { cx: 156.5, cy: 22, r: 2.3, fill: '#fbbc04' }),
-      svgEl('circle', { cx: 163, cy: 22, r: 2.3, fill: '#34a853' }),
-      svgEl('circle', { cx: 169.5, cy: 22, r: 2.3, fill: '#ffffff' }),
-      svgEl('text', { x: 178, y: 26, class: 'svg-gcp-header-text' }, inGcp ? 'Google Cloud' : 'Google Cloud Control Boundary'),
-      svgEl('text', { x: 722, y: 26, 'text-anchor': 'end', class: 'svg-gcp-header-meta' }, clipText(`Project: ${plan.inputs.project} · ${plan.inputs.region}`, 46)),
-    );
-
-    // Regional zone enclosing request-path services (Gateway, Identity, Guardrails, Compute, Tools, Catalog)
-    svg.append(
-      svgEl('rect', { x: 144, y: 39, width: 582, height: 298, rx: 6, class: 'svg-project-zone' }),
-      svgEl('text', { x: 152, y: 52, class: 'svg-zone-title' }, clipText(plan.inputs.vpcsc ? `VPC SERVICE CONTROLS · REGION ${plan.inputs.region.toUpperCase()}` : `REGION · ${plan.inputs.region.toUpperCase()}`, 60)),
-    );
-
-    if (!inGcp) {
-      svg.append(
-        svgEl('rect', { x: 146, y: 174, width: 194, height: 156, rx: 6, class: 'svg-ext-zone' }),
-        svgEl('text', { x: 152, y: 186, class: 'svg-zone-title' }, 'EXTERNAL'),
-      );
+    const callerY = byoIdp ? Math.min(120, Math.round(gcpH * 0.2)) : Math.max(100, Math.round(regY + 34));
+    svg.append(drawCallerCard(plan, 28, callerY, 204, 128));
+    if (byoIdp) {
+      svg.append(drawComponentCard('idp-byo', plan, 28, callerY + 158, 204, 94));
     }
 
-    // 3. Destinations zone
-    svg.append(
-      svgEl('rect', { x: 740, y: 10, width: 214, height: 438, rx: 8, class: 'svg-ext-zone' }),
-      svgEl('text', { x: 748, y: 26, class: 'svg-zone-title' }, 'DESTINATIONS'),
-      svgEl('text', { x: 890, y: 26, 'text-anchor': 'middle', class: 'svg-micro-muted' }, 'A'),
-      svgEl('text', { x: 912, y: 26, 'text-anchor': 'middle', class: 'svg-micro-muted' }, 'S'),
-      svgEl('text', { x: 934, y: 26, 'text-anchor': 'middle', class: 'svg-micro-muted' }, 'J'),
-      svgEl('line', { x1: 746, y1: 34, x2: 948, y2: 34, stroke: 'var(--line)', 'stroke-width': 1 }),
-    );
-
-    // Caller card
-    const callerLabel = CALLER_WORDS[plan.inputs.callers].node;
-    const callerG = makeNodeGroup('caller', `Caller: ${callerLabel}`, 'is-plain');
-    callerG.append(
-      svgEl('title', undefined, `Caller: ${callerLabel}`),
-      svgEl('rect', { x: 11, y: 140, width: 102, height: 114, rx: 6, class: 'svg-box' }),
-      leftAccentBar(11, 140, 114, 4),
-      drawGcpGlyph('caller', 51, 150, 22),
-      svgEl('text', { x: 62, y: 187, 'text-anchor': 'middle', class: 'svg-title' }, 'Caller'),
-      textLines(62, 205, wrapLines(callerLabel, 15, 3), 14, 'svg-sub'),
-    );
-    for (const t of Array.from(callerG.querySelectorAll('.svg-sub'))) t.setAttribute('text-anchor', 'middle');
-    svg.append(callerG);
-
-    // Live-only traffic key
+    const keyY = gcpBottom - 84;
     svg.append(
       svgEl(
         'g',
         { 'data-live-only': 'true' },
-        svgEl('text', { x: 13, y: 374, class: 'svg-zone-title' }, 'TRAFFIC KEY'),
-        svgEl('path', { d: 'M 13 390 L 34 390', class: 'svg-wire-flow', 'marker-end': 'url(#arrow-primary)' }),
-        svgEl('text', { x: 40, y: 394, class: 'svg-micro-muted' }, 'Request flow'),
-        svgEl('path', { d: 'M 13 410 L 34 410', class: 'svg-wire-control', 'marker-end': 'url(#arrow-control)' }),
-        svgEl('text', { x: 40, y: 414, class: 'svg-micro-muted' }, 'Control & logs'),
-        svgEl('path', { d: 'M 13 430 L 34 430', class: 'svg-wire-gap', 'marker-end': 'url(#arrow-gap)' }),
-        svgEl('text', { x: 40, y: 434, class: 'svg-micro-muted' }, 'Gap / deferred'),
+        svgEl('text', { x: 26, y: keyY, class: 'svg-zone-title' }, 'TRAFFIC KEY'),
+        svgEl('path', { d: `M 26 ${keyY + 20} L 50 ${keyY + 20}`, class: 'svg-wire-flow', 'marker-end': 'url(#arrow-primary)' }),
+        svgEl('text', { x: 58, y: keyY + 24, class: 'svg-micro-muted' }, 'Primary request flow'),
+        svgEl('path', { d: `M 26 ${keyY + 42} L 50 ${keyY + 42}`, class: 'svg-wire-control', 'marker-end': 'url(#arrow-control)' }),
+        svgEl('text', { x: 58, y: keyY + 46, class: 'svg-micro-muted' }, 'Federated, brokered & logs'),
+        svgEl('path', { d: `M 26 ${keyY + 64} L 50 ${keyY + 64}`, class: 'svg-wire-gap', 'marker-end': 'url(#arrow-gap)' }),
+        svgEl('text', { x: 58, y: keyY + 68, class: 'svg-micro-muted' }, 'Unscreened / no gateway'),
       ),
     );
 
-    // Regional request-path cards + Global / Control & Observability band (y=346..438)
+    // 2. GOOGLE CLOUD BOUNDARY (x=276..1292, w=1016)
     svg.append(
-      drawPillarBox('gateway', plan.pillars.gateway, plan, checks, 150, 58, 186, 110),
-      drawPillarBox('identity', plan.pillars.identity, plan, checks, 362, 58, 170, 110),
-      drawPillarBox('guardrails', plan.pillars.guardrails, plan, checks, 556, 58, 166, 110),
-      drawPillarBox('deploy', plan.pillars.deploy, plan, checks, 150, 192, 186, 134),
-      drawPillarBox('tools', plan.pillars.tools, plan, checks, 362, 192, 170, 134),
-      drawPillarBox('catalog', plan.pillars.catalog, plan, checks, 556, 192, 166, 134),
-      drawEdgeOrTopologyBand(plan, 150, 348, 252, 86, { compact: true }),
-      drawPillarBox('observe', plan.pillars.observe, plan, checks, 418, 348, 304, 86),
+      svgEl('rect', { x: 276, y: 12, width: 1016, height: gcpH, rx: 8, class: 'svg-gcp-zone' }),
+      svgEl('path', { d: 'M 276 38 L 276 20 Q 276 12 284 12 L 1284 12 Q 1292 12 1292 20 L 1292 38 Z', class: 'svg-gcp-header' }),
+      svgEl('circle', { cx: 289, cy: 25, r: 2.5, fill: '#ea4335' }),
+      svgEl('circle', { cx: 296, cy: 25, r: 2.5, fill: '#fbbc04' }),
+      svgEl('circle', { cx: 303, cy: 25, r: 2.5, fill: '#34a853' }),
+      svgEl('circle', { cx: 310, cy: 25, r: 2.5, fill: '#ffffff' }),
+      svgEl('text', { x: 320, y: 29, class: 'svg-gcp-header-text' }, v.inGcp ? 'Google Cloud · Control Plane & Agent Topology' : 'Google Cloud Governance Boundary'),
+      svgEl('text', { x: 1278, y: 29, 'text-anchor': 'end', class: 'svg-gcp-header-meta' }, clipText(`Project: ${plan.inputs.project} · ${plan.inputs.region}${plan.inputs.vpcsc ? ' · VPC-SC' : ''}`, 64)),
     );
 
-    // Destinations column
-    const dests = plan.destinations.filter((d) => d.kind !== 'platform' && d.kind !== 'blocked');
-    const maxDests = Math.max(1, dests.length);
-    const gap = 8;
-    const availH = 396;
-    const rowH = Math.min(72, Math.floor((availH - (maxDests - 1) * gap) / maxDests));
-    const startY = 44;
-    /** @type {{ nodeId: SvgNodeId, yMid: number }[]} */
+    // Band 1: GLOBAL EDGE, INGRESS & GUARDRAILS (spanning plane, omitted if empty)
+    if (edgeH > 0) {
+      svg.append(drawSpanningPlane(288, edgeY, 992, edgeH, 'GLOBAL EDGE, INGRESS & GUARDRAILS', 'tone-gateway'));
+      const r1Gap = edgeIds.length >= 5 ? 12 : 17;
+      const r1W = edgeIds.length >= 5 ? Math.floor((954 - (edgeIds.length - 1) * r1Gap) / edgeIds.length) : colW;
+      edgeIds.forEach((cid, i) => {
+        const cx = 308 + i * (r1W + r1Gap);
+        pos[cid] = { x: cx, y: edgeY + 26, w: r1W, h: 78 };
+        svg.append(drawComponentCard(cid, plan, cx, edgeY + 26, r1W, 78));
+      });
+    }
+
+    // Band 2: REGION · <REGION> (Compute, Identity, Secrets, State, Knowledge & Egress)
+    svg.append(
+      svgEl('rect', { x: 288, y: regY, width: 992, height: regH, rx: 7, class: 'svg-project-zone' }),
+      svgEl('text', { x: 300, y: regY + 17, class: 'svg-zone-title' }, `REGION · ${plan.inputs.region.toUpperCase()}`),
+    );
+
+    pos.compute = { x: colX[0], y: rowAY, w: colW, h: 82 };
+    svg.append(drawComponentCard('compute', plan, colX[0], rowAY, colW, 82));
+    regRowARight.slice(0, 3).forEach((cid, idx) => {
+      const cx = colX[idx + 1] ?? colX[1];
+      pos[cid] = { x: cx, y: rowAY, w: colW, h: 82 };
+      svg.append(drawComponentCard(cid, plan, cx, rowAY, colW, 82));
+    });
+
+    pos.identity = { x: colX[0], y: rowBY, w: colW, h: 82 };
+    svg.append(drawComponentCard('identity', plan, colX[0], rowBY, colW, 82));
+    regRowBRight.forEach((cid, idx) => {
+      const cx = colX[idx + 1] ?? colX[1];
+      pos[cid] = { x: cx, y: rowBY, w: colW, h: 82 };
+      svg.append(drawComponentCard(cid, plan, cx, rowBY, colW, 82));
+    });
+
+    if (regRowCIds.length > 0 && rowCY > 0) {
+      regRowCIds.forEach((cid, idx) => {
+        const cx = colX[idx] ?? colX[0];
+        pos[cid] = { x: cx, y: rowCY, w: colW, h: 82 };
+        svg.append(drawComponentCard(cid, plan, cx, rowCY, colW, 82));
+      });
+    }
+
+    // Band 3: SECURITY, GOVERNANCE & ENCRYPTION (wide spanning horizontal plane)
+    if (govH > 0) {
+      svg.append(drawSpanningPlane(288, govY, 992, govH, 'SECURITY, GOVERNANCE & ENCRYPTION', 'tone-identity'));
+      const gGap = 18;
+      const gW = Math.min(468, Math.floor((954 - (govIds.length - 1) * gGap) / govIds.length));
+      govIds.forEach((cid, idx) => {
+        const cx = 308 + idx * (gW + gGap);
+        pos[cid] = { x: cx, y: govY + 26, w: gW, h: 72 };
+        svg.append(drawComponentCard(cid, plan, cx, govY + 26, gW, 72));
+      });
+    }
+
+    // Band 4: OBSERVABILITY, AUDIT & EVALUATION (full-width horizontal foundation bar)
+    svg.append(drawSpanningPlane(288, obsY, 992, obsH, 'OBSERVABILITY, AUDIT & EVALUATION', 'tone-eval'));
+    const r5Gap = obsIds.length === 4 ? 17 : 21;
+    const r5W = obsIds.length === 4 ? colW : Math.min(466, Math.floor((954 - (obsIds.length - 1) * r5Gap) / obsIds.length));
+    obsIds.forEach((cid, idx) => {
+      const cx = 308 + idx * (r5W + r5Gap);
+      if (cid === 'resilience') {
+        svg.append(drawResilienceCard(plan, cx, obsY + 26, r5W, 110));
+      } else {
+        pos[cid] = { x: cx, y: obsY + 26, w: r5W, h: 110 };
+        svg.append(drawComponentCard(cid, plan, cx, obsY + 26, r5W, 110));
+      }
+    });
+
+    // 3. DESTINATIONS & EXTERNAL SIEM ZONE (x=1324..1584, w=260)
+    svg.append(
+      svgEl('rect', { x: 1324, y: 12, width: 260, height: gcpH, rx: 8, class: 'svg-ext-zone' }),
+      svgEl('text', { x: 1334, y: 30, class: 'svg-zone-title' }, 'DESTINATIONS'),
+      svgEl('text', { x: 1514, y: 30, 'text-anchor': 'middle', class: 'svg-micro-muted' }, 'A'),
+      svgEl('text', { x: 1536, y: 30, 'text-anchor': 'middle', class: 'svg-micro-muted' }, 'S'),
+      svgEl('text', { x: 1558, y: 30, 'text-anchor': 'middle', class: 'svg-micro-muted' }, 'J'),
+      svgEl('line', { x1: 1332, y1: 39, x2: 1574, y2: 39, stroke: 'var(--line)', 'stroke-width': 1 }),
+    );
+
+    const dests = listDestinations(plan);
+    const maxDestH = v.hasSiem ? Math.max(220, obsY - 68) : gcpH - 54;
+    const gap = 12;
+    const rowH = Math.min(92, Math.floor((maxDestH - (dests.length - 1) * gap) / Math.max(1, dests.length)));
+    const startY = 56;
+    /** @type {{ nodeId: ComponentId, yMid: number }[]} */
     const destTargets = [];
     dests.forEach((dest, i) => {
       const yPos = startY + i * (rowH + gap);
-      svg.append(drawDestNode(dest, 748, yPos, 200, rowH));
+      svg.append(drawDestNode(dest, plan, 1336, yPos, 236, rowH));
       destTargets.push({ nodeId: DEST_NODES[dest.kind], yMid: Math.round(yPos + rowH / 2) });
     });
 
-    const gwDeferred = plan.pillars.gateway.verdict === 'defer' || !plan.pillars.gateway.selectedOption.available;
-    const guardGap = plan.pillars.guardrails.verdict === 'defer' || !plan.pillars.guardrails.selectedOption.available;
-    const toolsDeferred = plan.pillars.tools.verdict === 'defer';
-    const idLabel = inGcp && plan.pillars.identity.selectedOption.id.includes('agent-identity') ? 'SPIFFE / IAM' : 'IAM / WIF';
+    if (v.hasSiem) {
+      svg.append(
+        svgEl('line', { x1: 1332, y1: obsY + 8, x2: 1574, y2: obsY + 8, stroke: 'var(--line)', 'stroke-width': 1, 'stroke-dasharray': '4 3' }),
+        drawComponentCard('external-siem', plan, 1336, obsY + 26, 236, 110),
+      );
+    }
 
+    // Dynamic Orthogonal Wires (zero step-badge/pill overlaps!)
+    const callerOutY = byoIdp ? callerY + 205 : callerY + 64;
+    const callerWireStart = byoIdp ? ['caller', 'idp-byo'] : ['caller'];
     /** @type {SVGGElement[]} */
-    const wires = [
-      connector('M 113 197 L 128 197 L 128 113 L 148 113', gwDeferred ? 'gap' : 'flow', ['caller', 'gateway'], {
-        pill: { x: 128, y: 155, text: gwDeferred ? 'Direct' : 'HTTPS' },
-        step: { x: 128, y: 113, n: 1 },
-      }),
-      connector('M 336 113 L 360 113', 'flow', ['gateway', 'identity']),
-      connector('M 532 113 L 554 113', guardGap ? 'gap' : 'flow', ['identity', 'guardrails'], {
-        step: { x: 543, y: 98, n: 2 },
-      }),
-      connector('M 243 168 L 243 190', 'flow', ['gateway', 'deploy'], {
-        pill: { x: 268, y: 180, text: inGcp ? 'Ingress' : 'Boundary' },
-        step: { x: 222, y: 180, n: 3 },
-      }),
-      connector('M 336 259 L 360 259', toolsDeferred ? 'control' : 'flow', ['deploy', 'tools'], {
-        step: { x: 348, y: 244, n: 4 },
-      }),
-      connector('M 532 259 L 554 259', 'control', ['tools', 'catalog']),
-      connector('M 447 168 L 447 190', 'control', ['identity', 'tools'], {
-        pill: { x: 447, y: 180, text: idLabel },
-      }),
-      connector('M 639 168 L 639 190', guardGap ? 'gap' : 'control', ['guardrails', 'catalog', 'tools'], {
-        pill: { x: 639, y: 180, text: guardGap ? 'Unscreened' : 'Screen' },
-      }),
-      connector('M 243 326 L 243 346', 'control', ['deploy', 'resilience'], {
-        pill: { x: 243, y: 337, text: 'HA / SLA' },
-      }),
-      connector('M 447 326 L 447 346', 'control', ['deploy', 'observe'], {
-        pill: { x: 447, y: 337, text: 'OTLP' },
-        step: { x: 477, y: 337, n: 6 },
-      }),
-    ];
+    const wires = [];
 
-    destTargets.forEach((target, idx) => {
+    if (byoIdp) {
+      wires.push(connector(`M 130 ${callerY + 128} L 130 ${callerY + 156}`, 'control', ['caller', 'idp-byo'], { pill: { x: 130, y: callerY + 142, text: 'SSO' } }));
+    }
+
+    const firstEdge = edgeIds[0];
+    if (firstEdge && pos[firstEdge]) {
+      const wireKind = v.gwDeferred ? 'gap' : 'flow';
+      const edgeMidY = Math.round(pos[firstEdge].y + pos[firstEdge].h / 2);
+      const pillY = Math.abs(callerOutY - edgeMidY) >= 44 ? Math.round((callerOutY + edgeMidY) / 2) : callerOutY - 18;
       wires.push(
-        connector(`M 722 259 L 734 259 L 734 ${target.yMid} L 746 ${target.yMid}`, 'flow', ['tools', 'catalog', target.nodeId], {
-          ...(idx === destTargets.length - 1 ? { step: { x: 734, y: 259, n: 5 } } : {}),
+        connector(`M 232 ${callerOutY} L 258 ${callerOutY} L 258 ${edgeMidY} L ${pos[firstEdge].x - 2} ${edgeMidY}`, wireKind, [.../** @type {ComponentId[]} */ (callerWireStart), firstEdge], {
+          pill: { x: 258, y: pillY, text: v.geOnRuntime ? 'GE RPC' : byoIdp ? 'OIDC' : 'HTTPS' },
+          step: { x: pos[firstEdge].x - 16, y: edgeMidY, n: 1 },
         }),
       );
-    });
+      for (let i = 0; i < edgeIds.length - 1; i++) {
+        const a = edgeIds[i];
+        const b = edgeIds[i + 1];
+        if (!a || !b || !pos[a] || !pos[b]) continue;
+        const isGuard = b === 'model-armor' || b === 'semantic-gov';
+        wires.push(
+          connector(`M ${pos[a].x + pos[a].w} ${edgeMidY} L ${pos[b].x - 2} ${edgeMidY}`, isGuard ? 'flow' : wireKind, [a, b], {
+            ...(b === 'model-armor' ? { step: { x: pos[b].x - 9, y: edgeMidY - 22, n: 2 } } : {}),
+            ...(b === 'semantic-gov' ? { pill: { x: Math.round((pos[a].x + pos[a].w + pos[b].x) / 2), y: edgeMidY - 22, text: 'Judge' } } : {}),
+          }),
+        );
+      }
+      const handoffNode = pos['gateway-in'] ? 'gateway-in' : pos['apigee-edge'] ? 'apigee-edge' : firstEdge;
+      const handoffBox = pos[handoffNode];
+      if (handoffBox && pos.compute) {
+        const hCx = Math.round(handoffBox.x + handoffBox.w / 2);
+        const cmpCx = Math.round(pos.compute.x + pos.compute.w / 2);
+        const elbowY = Math.round((handoffBox.y + handoffBox.h + rowAY) / 2) - 4;
+        const straight = Math.abs(hCx - cmpCx) < 30;
+        wires.push(
+          connector(`M ${hCx} ${handoffBox.y + handoffBox.h} L ${hCx} ${elbowY} L ${cmpCx} ${elbowY} L ${cmpCx} ${rowAY - 2}`, v.gwDeferred ? 'gap' : 'flow', [handoffNode, 'compute'], {
+            pill: { x: straight ? hCx : Math.round((hCx + cmpCx) / 2), y: straight ? handoffBox.y + handoffBox.h + 12 : elbowY, text: v.geOnRuntime ? 'GE Direct' : v.inGcp ? 'Ingress' : 'Boundary' },
+            step: { x: cmpCx, y: straight ? rowAY - 11 : elbowY, n: 3 },
+          }),
+        );
+      }
+    } else if (pos.compute) {
+      // Zero edge boxes (Tier-3 minimal / GE direct): connect directly with non-overlapping pill + step!
+      const cmpY = Math.round(rowAY + 41);
+      const pillY = Math.abs(callerOutY - cmpY) >= 44 ? Math.round((callerOutY + cmpY) / 2) : callerOutY - 18;
+      wires.push(
+        connector(`M 232 ${callerOutY} L 258 ${callerOutY} L 258 ${cmpY} L ${pos.compute.x - 2} ${cmpY}`, v.gwDeferred && !v.geOnRuntime ? 'gap' : 'flow', [.../** @type {ComponentId[]} */ (callerWireStart), 'compute'], {
+          pill: { x: 258, y: pillY, text: v.geOnRuntime ? 'GE Direct' : 'Direct' },
+          step: { x: pos.compute.x - 16, y: cmpY, n: 1 },
+        }),
+      );
+    }
+
+    // Optional 3LO Consent wire along y=(rowAY + 96) corridor: Caller -> Auth Manager
+    if (plan.inputs.creds === 'user' && v.hasAuthManager && pos['auth-manager']) {
+      const amX = Math.round(pos['auth-manager'].x + pos['auth-manager'].w / 2);
+      const corrY = rowAY + 94;
+      wires.push(
+        connector(`M 232 ${callerY + 94} L 266 ${callerY + 94} L 266 ${corrY} L ${amX} ${corrY} L ${amX} ${rowBY - 2}`, 'control', ['caller', 'auth-manager'], {
+          pill: { x: 266, y: Math.round((callerY + 94 + corrY) / 2), text: '3LO' },
+          bidirectional: true,
+        }),
+      );
+    }
+
+    // Row A state wires
+    const sFirst = regRowARight.find((c) => c === 'sessions' || c === 'spanner-dr');
+    if (sFirst && pos[sFirst] && pos.compute) {
+      wires.push(connector(`M ${pos.compute.x + pos.compute.w} ${rowAY + 41} L ${pos[sFirst].x - 2} ${rowAY + 41}`, 'control', ['compute', sFirst]));
+      if (v.hasMemoryBank && pos['memory-bank']) {
+        wires.push(connector(`M ${pos[sFirst].x + pos[sFirst].w} ${rowAY + 41} L ${pos['memory-bank'].x - 2} ${rowAY + 41}`, 'control', [sFirst, 'memory-bank']));
+      }
+      if (v.hasSpannerDr && pos['spanner-dr'] && sFirst !== 'spanner-dr') {
+        const leftNode = /** @type {ComponentId} */ (pos['memory-bank'] ? 'memory-bank' : sFirst);
+        const leftBox = pos[leftNode];
+        if (leftBox) {
+          wires.push(connector(`M ${leftBox.x + leftBox.w} ${rowAY + 41} L ${pos['spanner-dr'].x - 2} ${rowAY + 41}`, 'control', [leftNode, 'spanner-dr']));
+        }
+      }
+    }
+
+    // Compute -> Identity (Federated SPIFFE / OIDC / IAM)
+    wires.push(
+      connector(`M ${colX[0] + 64} ${rowAY + 82} L ${colX[0] + 64} ${rowBY - 2}`, 'control', ['compute', 'identity'], {
+        pill: { x: colX[0] + 64, y: rowAY + 98, text: federatedLabelFor('identity', plan) },
+      }),
+    );
+
+    // Federated vs Brokered Auth Wires in Row B (elevated SPIFFE JWT arch never clips card border!)
+    if (v.hasAuthManager && pos['auth-manager']) {
+      const am = pos['auth-manager'];
+      wires.push(
+        connector(`M ${colX[0] + colW} ${rowBY + 41} L ${am.x - 2} ${rowBY + 41}`, 'control', ['identity', 'auth-manager']),
+        connector(`M ${colX[0] + 178} ${rowBY} L ${colX[0] + 178} ${rowBY - 14} L ${am.x + 48} ${rowBY - 14} L ${am.x + 48} ${rowBY - 2}`, 'control', ['identity', 'auth-manager'], {
+          pill: { x: Math.round((colX[0] + 178 + am.x + 48) / 2), y: rowBY - 14, text: 'SPIFFE' },
+        }),
+      );
+      if (v.hasSecretManager && pos['secret-manager']) {
+        wires.push(connector(`M ${am.x + am.w} ${rowBY + 41} L ${pos['secret-manager'].x - 2} ${rowBY + 41}`, 'control', ['auth-manager', 'secret-manager']));
+      }
+      if (pos['gateway-out']) {
+        const gw = pos['gateway-out'];
+        const midY = rowBY + 96;
+        wires.push(
+          connector(`M ${am.x + 48} ${rowBY + 82} L ${am.x + 48} ${midY} L ${gw.x + 178} ${midY} L ${gw.x + 178} ${rowCY - 2}`, 'control', ['auth-manager', 'gateway-out'], {
+            pill: { x: Math.round((am.x + 48 + gw.x + 178) / 2), y: midY, text: plan.inputs.creds === 'user' ? 'Brokered 3LO' : 'Brokered 2LO' },
+          }),
+        );
+      }
+    } else if (v.hasHashiCorpVault && pos['hashicorp-vault']) {
+      const hcv = pos['hashicorp-vault'];
+      wires.push(
+        connector(`M ${colX[0] + colW} ${rowBY + 41} L ${hcv.x - 2} ${rowBY + 41}`, 'control', ['identity', 'hashicorp-vault']),
+        connector(`M ${colX[0] + 178} ${rowBY} L ${colX[0] + 178} ${rowBY - 14} L ${hcv.x + 56} ${rowBY - 14} L ${hcv.x + 56} ${rowBY - 2}`, 'control', ['identity', 'hashicorp-vault'], {
+          pill: { x: Math.round((colX[0] + 178 + hcv.x + 56) / 2), y: rowBY - 14, text: 'SPIFFE JWT' },
+        }),
+      );
+      if (pos['gateway-out']) {
+        const gw = pos['gateway-out'];
+        const midY = rowBY + 96;
+        wires.push(
+          connector(`M ${gw.x + 178} ${rowCY} L ${gw.x + 178} ${midY} L ${hcv.x + 112} ${midY} L ${hcv.x + 112} ${rowBY + 84}`, 'control', ['gateway-out', 'hashicorp-vault'], {
+            pill: { x: Math.round((gw.x + 178 + hcv.x + 112) / 2), y: midY, text: 'Allowlist Vault' },
+          }),
+        );
+      }
+    } else if (v.hasSecretManager && pos['secret-manager']) {
+      const sm = pos['secret-manager'];
+      wires.push(
+        connector(`M ${colX[0] + colW} ${rowBY + 41} L ${sm.x - 2} ${rowBY + 41}`, 'control', ['identity', 'secret-manager']),
+        connector(`M ${colX[0] + 178} ${rowBY} L ${colX[0] + 178} ${rowBY - 14} L ${sm.x + 48} ${rowBY - 14} L ${sm.x + 48} ${rowBY - 2}`, 'control', ['identity', 'secret-manager'], {
+          pill: { x: Math.round((colX[0] + 178 + sm.x + 48) / 2), y: rowBY - 14, text: 'IAM / WIF' },
+        }),
+      );
+    }
+
+    // Row C tools: Sandbox & Search/RAG Grounding wiring
+    if (plan.inputs.sandbox && pos['sandbox-exec'] && pos.compute && rowCY > 0) {
+      const sb = pos['sandbox-exec'];
+      const corrY = rowBY + 96;
+      wires.push(
+        connector(`M ${colX[0] + 28} ${rowAY + 82} L ${colX[0] + 28} ${corrY} L ${sb.x + 90} ${corrY} L ${sb.x + 90} ${rowCY - 2}`, 'control', ['compute', 'sandbox-exec'], {
+          pill: { x: sb.x + 90, y: corrY, text: 'PSC-I + Cloud NAT' },
+        }),
+      );
+    }
+    if (v.hasRag && pos['rag-grounding'] && pos.compute && rowCY > 0) {
+      const rag = pos['rag-grounding'];
+      const corrY = rowAY + 96;
+      const ragDropX = Math.round(rag.x + rag.w / 2);
+      wires.push(
+        connector(`M ${colX[0] + 204} ${rowAY + 82} L ${colX[0] + 204} ${corrY} L ${ragDropX} ${corrY} L ${ragDropX} ${rowCY - 2}`, 'flow', ['compute', 'rag-grounding'], {
+          pill: { x: ragDropX - 60, y: corrY, text: 'Ground' },
+        }),
+      );
+    }
+
+    // Step 4 & 5: Outbound Egress Gateway (or direct Compute) -> Destinations
+    const trunkY = regBottom - 10;
+    if (pos['gateway-out'] && rowCY > 0) {
+      const gw = pos['gateway-out'];
+      wires.push(
+        connector(`M ${colX[0]} ${rowAY + 41} L 298 ${rowAY + 41} L 298 ${rowCY + 41} L ${gw.x - 2} ${rowCY + 41}`, plan.pillars.tools.verdict === 'defer' ? 'control' : 'flow', ['compute', 'gateway-out'], {
+          step: { x: 298, y: rowBY + 41, n: 4 },
+        }),
+      );
+      if (pos['sandbox-exec']) {
+        wires.push(connector(`M ${gw.x + gw.w} ${rowCY + 41} L ${pos['sandbox-exec'].x - 2} ${rowCY + 41}`, 'control', ['gateway-out', 'sandbox-exec']));
+      }
+      destTargets.forEach((target, idx) => {
+        wires.push(
+          connector(`M ${gw.x + 112} ${rowCY + 82} L ${gw.x + 112} ${trunkY} L 1308 ${trunkY} L 1308 ${target.yMid} L 1334 ${target.yMid}`, 'flow', ['gateway-out', ...(pos.catalog ? [/** @type {ComponentId} */ ('catalog')] : []), target.nodeId], {
+            ...(idx === destTargets.length - 1 ? { step: { x: 1308, y: trunkY, n: 5 } } : {}),
+          }),
+        );
+      });
+    } else if (pos.compute) {
+      const sourceNode = v.hasApigeeEdge && pos['apigee-edge'] ? 'apigee-edge' : 'compute';
+      const dropX = colX[0] + colW + 8;
+      const wireKind = v.hasApigeeEdge ? 'flow' : 'gap';
+      if (!v.hasApigeeEdge) {
+        wires.push(
+          connector(`M ${colX[0] + 54} ${rowBY + 82} L ${colX[0] + 54} ${trunkY} L ${dropX} ${trunkY}`, 'control', ['identity', 'model-endpoint'], {
+            pill: { x: colX[0] + 138, y: trunkY, text: 'No Egress GW' },
+          }),
+        );
+      }
+      destTargets.forEach((target, idx) => {
+        wires.push(
+          connector(`M ${dropX} ${rowAY + 41} L ${dropX} ${trunkY} L 1308 ${trunkY} L 1308 ${target.yMid} L 1334 ${target.yMid}`, wireKind, [sourceNode, target.nodeId], {
+            ...(idx === destTargets.length - 1 ? { step: { x: 1308, y: trunkY, n: 5 } } : {}),
+          }),
+        );
+      });
+    }
+
+    // Security, Governance & Encryption Spanning Plane upward wires
+    if (govH > 0) {
+      const govWireY = govY - 7;
+      if (pos['access-uap'] && pos['gateway-out']) {
+        const uapCx = Math.round(pos['access-uap'].x + 80);
+        wires.push(
+          connector(`M ${uapCx} ${govY + 26} L ${uapCx} ${govWireY} L ${pos['gateway-out'].x + 56} ${govWireY} L ${pos['gateway-out'].x + 56} ${rowCY + 84}`, 'control', ['access-uap', 'gateway-out'], {
+            pill: { x: uapCx, y: govWireY, text: 'UAP' },
+          }),
+        );
+      }
+      if (pos.catalog && pos['auth-manager']) {
+        const catCx = Math.round(pos.catalog.x + pos.catalog.w / 2);
+        wires.push(
+          connector(`M ${pos['auth-manager'].x + 180} ${rowBY + 82} L ${pos['auth-manager'].x + 180} ${govWireY} L ${catCx} ${govWireY} L ${catCx} ${govY + 24}`, 'control', ['auth-manager', 'catalog'], {
+            pill: { x: catCx, y: govWireY, text: 'Auth Bind' },
+            bidirectional: true,
+          }),
+        );
+      }
+      if (pos['kms-ekm']) {
+        const keyTag = plan.inputs.encryption === 'ekm' ? 'EKM' : 'CMEK';
+        const kmsCx = Math.round(pos['kms-ekm'].x + pos['kms-ekm'].w / 2);
+        const targetId = pos['secret-manager'] ? 'secret-manager' : pos['spanner-dr'] ? 'spanner-dr' : 'compute';
+        if (pos[targetId]) {
+          wires.push(
+            connector(`M ${kmsCx} ${govY + 26} L ${kmsCx} ${govWireY} L ${pos[targetId].x + 150} ${govWireY} L ${pos[targetId].x + 150} ${pos[targetId].y + pos[targetId].h + 2}`, 'control', ['kms-ekm', targetId], {
+              pill: { x: kmsCx, y: govWireY, text: keyTag },
+            }),
+          );
+        }
+      }
+    }
+
+    // Observability Foundation Bar wires
+    const traceBox = pos['cloud-trace-log'];
+    if (traceBox) {
+      const traceTopX = Math.round(traceBox.x + traceBox.w / 2);
+      const obsWireY = obsY - 7;
+      wires.push(
+        connector(`M 298 ${rowAY + 41} L 298 ${obsWireY} L ${traceTopX} ${obsWireY} L ${traceTopX} ${obsY + 24}`, 'control', ['compute', 'cloud-trace-log'], {
+          pill: { x: 356, y: obsWireY, text: 'OTLP' },
+          step: { x: traceTopX, y: obsWireY, n: 6 },
+        }),
+      );
+      if (v.hasEvalEngine && pos['eval-engine']) {
+        const evalBox = pos['eval-engine'];
+        wires.push(
+          connector(`M ${traceBox.x + traceBox.w} ${obsY + 81} L ${evalBox.x - 2} ${obsY + 81}`, 'control', ['cloud-trace-log', 'eval-engine'], {
+            pill: { x: Math.round((traceBox.x + traceBox.w + evalBox.x) / 2), y: obsY + 60, text: 'Spans' },
+          }),
+        );
+      }
+      if (v.hasSiem && pos['log-router-pubsub']) {
+        const lrBox = pos['log-router-pubsub'];
+        const lrCx = Math.round(lrBox.x + lrBox.w / 2);
+        wires.push(
+          connector(`M ${traceTopX + 42} ${obsY + 26} L ${traceTopX + 42} ${obsWireY} L ${lrCx} ${obsWireY} L ${lrCx} ${obsY + 24}`, 'control', ['cloud-trace-log', 'log-router-pubsub'], {
+            pill: { x: Math.round((traceTopX + 42 + lrCx) / 2), y: obsWireY, text: 'Log Sink' },
+          }),
+          connector(`M ${lrBox.x + lrBox.w} ${obsY + 81} L 1334 ${obsY + 81}`, 'control', ['log-router-pubsub', 'external-siem'], {
+            pill: { x: 1300, y: obsY + 62, text: 'HEC' },
+          }),
+        );
+      }
+    }
+
     wireGroups = wires;
     svg.append(...wires);
 
-    // Live-only footer
     const r = plan.resilience;
     const stack = `${fwShort} on ${hostLabel} (${plan.inputs.region})`;
     svg.append(
       svgEl(
         'g',
         { 'data-live-only': 'true' },
-        svgEl('rect', { x: 6, y: 456, width: 948, height: 36, rx: 6, class: 'svg-footer-bg' }),
-        svgEl('text', { x: 18, y: 478, class: 'svg-footer-text' }, `${stack} · ${CRITICALITY_SHORT[plan.inputs.criticality]} · ${r.rpoTarget} / ${r.rtoTarget}`),
-        svgEl('text', { x: 942, y: 478, 'text-anchor': 'end', class: 'svg-footer-muted' }, `A = Allowed · S = Screened · J = Judged · Checked ${CHECKED_ON}`),
+        svgEl('rect', { x: 16, y: footerY, width: 1568, height: 34, rx: 6, class: 'svg-footer-bg' }),
+        svgEl('text', { x: 28, y: footerY + 21, class: 'svg-footer-text' }, `${stack} · ${plan.pillars.model.selectedOption.shortName} · ${CRITICALITY_SHORT[plan.inputs.criticality]} · ${r.rpoTarget}/${r.rtoTarget}`),
+        svgEl('text', { x: 1572, y: footerY + 21, 'text-anchor': 'end', class: 'svg-footer-muted' }, `A = Allowed · S = Screened · J = Judged · Checked ${CHECKED_ON}`),
       ),
     );
   };
 
   /**
-   * Renders the dynamically expanded multi-region desktop (1080x620) Google Cloud Reference Architecture.
-   * Shows real Global Edge/Failover Tier, Primary Region + Standby Region side-by-side with full service
-   * cards, IaC sync, Global IAM UAP + Registry, External Multi-Region State (for Runtime), and OTLP rail.
+   * Multi-Region Enterprise Desktop View (`1880x*`, dynamic height):
+   * - Wide Spanning Horizontal Planes across Primary & Standby:
+   *   1) `GLOBAL EDGE & ROUTING` (top across Primary + Standby)
+   *   2) `PRIMARY REGION` + `STANDBY REGION` (regional runtime, identity, secrets, Search & RAG, memory)
+   *   3) `MULTI-REGION DURABLE STATE` (`spanner-dr` wide horizontal bar directly underneath BOTH regions)
+   *   4) `SECURITY, GOVERNANCE & ENCRYPTION` (`access-uap`, `catalog`, `kms-ekm`)
+   *   5) `OBSERVABILITY, AUDIT & EVALUATION` (`cloud-trace-log`, `eval-engine`, `log-router-pubsub` -> `External SIEM`)
    * @param {Plan} plan
-   * @param {Check[]} checks
    */
-  const renderMultiRegionDesktop = (plan, checks) => {
-    const W = 1080;
-    const H = 620;
-    svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
-    const style = svgEl('style', { 'data-svg-styles': '' }, SVG_CSS);
-    svg.replaceChildren(style, renderDefs(), svgEl('rect', { x: 0, y: 0, width: W, height: H, class: 'svg-bg' }));
-
-    const inGcp = plan.inputs.host !== 'other';
+  const renderMultiRegionDesktop = (plan) => {
+    const v = stageVisibility(plan);
     const secReg = plan.secondaryRegion ?? 'us-east1';
     const regionDesc = `${plan.inputs.region} + ${secReg}`;
     const fwShort = capitalize(FRAMEWORK_SHORT[plan.inputs.framework]);
-    const hostLabel = inGcp ? hostShort(plan.inputs.host) : 'Outside Google Cloud';
+    const hostLabel = v.inGcp ? hostShort(plan.inputs.host) : 'Outside Google Cloud';
     const isCustEng = plan.resilience.haMode === 'customer-engineered';
+    const byoIdp = plan.inputs.idpStack === 'byo-idp';
 
     svg.setAttribute('data-export-title', `Google Cloud Multi-Region Reference Architecture · ${fwShort} on ${hostLabel} (${regionDesc})`);
     svg.setAttribute(
       'data-export-subtitle',
-      `${CRITICALITY_SHORT[plan.inputs.criticality]} · ${isCustEng ? 'Engineered HA/DR' : inGcp ? 'Native HA/DR' : 'Hybrid HA/DR'} · Blueprint ${plan.resilience.rpoTarget} / ${plan.resilience.rtoTarget} (non-SLA) · Checked ${CHECKED_ON}`,
+      `${CRITICALITY_SHORT[plan.inputs.criticality]} · ${isCustEng ? 'Engineered HA/DR' : v.inGcp ? 'Native HA/DR' : 'Hybrid HA/DR'} · Blueprint ${plan.resilience.rpoTarget}/${plan.resilience.rtoTarget} · Checked ${CHECKED_ON}`,
     );
 
-    // 1. Client zone (x=8..118)
+    const boxes = edgeBoxes(plan);
+    /** @type {ComponentId[]} */
+    const mrRowA = [];
+    if (v.hasGatewayIn) mrRowA.push('gateway-in');
+    if (v.hasModelArmor) mrRowA.push('model-armor');
+    if (v.hasSemanticGov) mrRowA.push('semantic-gov');
+
+    /** @type {ComponentId[]} */
+    const mrRowC = [];
+    if (v.hasAuthManager) mrRowC.push('auth-manager');
+    if (v.hasHashiCorpVault) mrRowC.push('hashicorp-vault');
+    else if (v.hasSecretManager) mrRowC.push('secret-manager');
+    if (v.hasRag) mrRowC.push('rag-grounding');
+
+    const hasRowD = v.hasGatewayOut || plan.inputs.sandbox || v.hasMemoryBank;
+
+    /** @type {ComponentId[]} */
+    const govIds = [];
+    if (v.hasAccessUap) govIds.push('access-uap');
+    if (v.hasCatalog) govIds.push('catalog');
+    if (v.hasKmsEkm) govIds.push('kms-ekm');
+
+    /** @type {ComponentId[]} */
+    const obsIds = ['cloud-trace-log'];
+    if (v.hasEvalEngine) obsIds.push('eval-engine');
+    if (v.hasSiem) obsIds.push('log-router-pubsub');
+
+    let curY = 48;
+    const edgeY = curY;
+    const edgeH = boxes.length > 0 ? 102 : 70;
+    curY += edgeH + 14;
+
+    const regTop = curY;
+    let rY = regTop + 26;
+    const rowAY = mrRowA.length > 0 ? rY : 0;
+    if (rowAY > 0) rY += 102;
+    const rowBY = rY;
+    rY += 102;
+    const rowCY = mrRowC.length > 0 ? rY : 0;
+    if (rowCY > 0) rY += 102;
+    const rowDY = hasRowD ? rY : 0;
+    if (rowDY > 0) rY += 94;
+    const regBottom = rY + 8;
+    const regH = regBottom - regTop;
+    curY = regBottom + 14;
+
+    const drY = curY;
+    const drH = v.hasSpannerDr ? 86 : 0;
+    if (drH > 0) curY += drH + 14;
+
+    const govY = curY;
+    const govH = govIds.length > 0 ? 104 : 0;
+    if (govH > 0) curY += govH + 14;
+
+    const obsY = curY;
+    const obsH = 128;
+    curY += obsH;
+
+    const gcpBottom = curY + 12;
+    const gcpH = gcpBottom - 12;
+    const footerY = gcpBottom + 10;
+    currentVw = 1880;
+    currentVh = Math.max(780, footerY + 46);
+    svg.setAttribute('viewBox', `0 0 ${currentVw} ${currentVh}`);
+    const style = svgEl('style', { 'data-svg-styles': '' }, SVG_CSS);
+    svg.replaceChildren(style, renderDefs(), svgEl('rect', { x: 0, y: 0, width: currentVw, height: currentVh, class: 'svg-bg' }));
+
+    // 1. CLIENT ZONE (x=16..244, w=228)
     svg.append(
-      svgEl('rect', { x: 8, y: 10, width: 110, height: 556, rx: 8, class: 'svg-ext-zone' }),
-      svgEl('text', { x: 16, y: 27, class: 'svg-zone-title' }, 'CLIENT'),
+      svgEl('rect', { x: 16, y: 12, width: 228, height: gcpH, rx: 8, class: 'svg-ext-zone' }),
+      svgEl('text', { x: 26, y: 30, class: 'svg-zone-title' }, 'CLIENT'),
     );
+    const callerY = byoIdp ? Math.min(180, Math.round(gcpH * 0.22)) : Math.max(120, Math.round(regTop + 60));
+    svg.append(drawCallerCard(plan, 28, callerY, 204, 128));
+    if (byoIdp) {
+      svg.append(drawComponentCard('idp-byo', plan, 28, callerY + 158, 204, 94));
+    }
 
-    const callerLabel = CALLER_WORDS[plan.inputs.callers].node;
-    const callerG = makeNodeGroup('caller', `Caller: ${callerLabel}`, 'is-plain');
-    callerG.append(
-      svgEl('title', undefined, `Caller: ${callerLabel}`),
-      svgEl('rect', { x: 14, y: 170, width: 98, height: 120, rx: 6, class: 'svg-box' }),
-      leftAccentBar(14, 170, 120, 4),
-      drawGcpGlyph('caller', 52, 182, 22),
-      svgEl('text', { x: 63, y: 220, 'text-anchor': 'middle', class: 'svg-title' }, 'Caller'),
-      textLines(63, 238, wrapLines(callerLabel, 14, 3), 14, 'svg-sub'),
-    );
-    for (const t of Array.from(callerG.querySelectorAll('.svg-sub'))) t.setAttribute('text-anchor', 'middle');
-    svg.append(callerG);
-
+    const keyY = gcpBottom - 84;
     svg.append(
       svgEl(
         'g',
         { 'data-live-only': 'true' },
-        svgEl('text', { x: 16, y: 486, class: 'svg-zone-title' }, 'TRAFFIC KEY'),
-        svgEl('path', { d: 'M 16 504 L 38 504', class: 'svg-wire-flow', 'marker-end': 'url(#arrow-primary)' }),
-        svgEl('text', { x: 44, y: 508, class: 'svg-micro-muted' }, 'Primary flow'),
-        svgEl('path', { d: 'M 16 525 L 38 525', class: 'svg-wire-control', 'marker-end': 'url(#arrow-control)' }),
-        svgEl('text', { x: 44, y: 529, class: 'svg-micro-muted' }, 'Failover / sync'),
-        svgEl('path', { d: 'M 16 546 L 38 546', class: 'svg-wire-gap', 'marker-end': 'url(#arrow-gap)' }),
-        svgEl('text', { x: 44, y: 550, class: 'svg-micro-muted' }, 'Gap / deferred'),
+        svgEl('text', { x: 26, y: keyY, class: 'svg-zone-title' }, 'TRAFFIC KEY'),
+        svgEl('path', { d: `M 26 ${keyY + 20} L 50 ${keyY + 20}`, class: 'svg-wire-flow', 'marker-end': 'url(#arrow-primary)' }),
+        svgEl('text', { x: 58, y: keyY + 24, class: 'svg-micro-muted' }, 'Primary flow'),
+        svgEl('path', { d: `M 26 ${keyY + 42} L 50 ${keyY + 42}`, class: 'svg-wire-control', 'marker-end': 'url(#arrow-control)' }),
+        svgEl('text', { x: 58, y: keyY + 46, class: 'svg-micro-muted' }, 'Failover, federated & logs'),
+        svgEl('path', { d: `M 26 ${keyY + 64} L 50 ${keyY + 64}`, class: 'svg-wire-gap', 'marker-end': 'url(#arrow-gap)' }),
+        svgEl('text', { x: 58, y: keyY + 68, class: 'svg-micro-muted' }, 'Unscreened / no gateway'),
       ),
     );
 
-    // 2. Google Cloud outer zone (x=136..870, w=734, h=556)
+    // 2. GOOGLE CLOUD MULTI-REGION BOUNDARY (x=276..1556, w=1280)
     svg.append(
-      svgEl('rect', { x: 136, y: 10, width: 734, height: 556, rx: 8, class: 'svg-gcp-zone' }),
-      svgEl('path', { d: 'M 136 34 L 136 18 Q 136 10 144 10 L 862 10 Q 870 10 870 18 L 870 34 Z', class: 'svg-gcp-header' }),
-      svgEl('circle', { cx: 148, cy: 22, r: 2.3, fill: '#ea4335' }),
-      svgEl('circle', { cx: 154.5, cy: 22, r: 2.3, fill: '#fbbc04' }),
-      svgEl('circle', { cx: 161, cy: 22, r: 2.3, fill: '#34a853' }),
-      svgEl('circle', { cx: 167.5, cy: 22, r: 2.3, fill: '#ffffff' }),
-      svgEl('text', { x: 176, y: 26, class: 'svg-gcp-header-text' }, inGcp ? 'Google Cloud · Multi-Region Topology' : 'Google Cloud Multi-Region Boundary'),
-      svgEl('text', { x: 860, y: 26, 'text-anchor': 'end', class: 'svg-gcp-header-meta' }, clipText(`Project: ${plan.inputs.project} · ${regionDesc}${plan.inputs.vpcsc ? ' · VPC-SC' : ''}`, 56)),
+      svgEl('rect', { x: 276, y: 12, width: 1280, height: gcpH, rx: 8, class: 'svg-gcp-zone' }),
+      svgEl('path', { d: 'M 276 38 L 276 20 Q 276 12 284 12 L 1548 12 Q 1556 12 1556 20 L 1556 38 Z', class: 'svg-gcp-header' }),
+      svgEl('circle', { cx: 289, cy: 25, r: 2.5, fill: '#ea4335' }),
+      svgEl('circle', { cx: 296, cy: 25, r: 2.5, fill: '#fbbc04' }),
+      svgEl('circle', { cx: 303, cy: 25, r: 2.5, fill: '#34a853' }),
+      svgEl('circle', { cx: 310, cy: 25, r: 2.5, fill: '#ffffff' }),
+      svgEl('text', { x: 320, y: 29, class: 'svg-gcp-header-text' }, v.inGcp ? 'Google Cloud · Multi-Region Topology' : 'Google Cloud Multi-Region Boundary'),
+      svgEl('text', { x: 1542, y: 29, 'text-anchor': 'end', class: 'svg-gcp-header-meta' }, clipText(`Project: ${plan.inputs.project} · ${regionDesc}${plan.inputs.vpcsc ? ' · VPC-SC' : ''}`, 72)),
     );
 
-    // Global Edge / Failover Tier (y=44..102, clickable data-node="resilience")
-    svg.append(drawEdgeOrTopologyBand(plan, 146, 44, 714, 58));
-
-    // Side-by-side Primary + Standby Region containers (y=124..406, h=282) leaving an 18px gutter before Global Band (y=424)
-    svg.append(
-      svgEl('rect', { x: 146, y: 124, width: 348, height: 282, rx: 7, class: 'svg-project-zone' }),
-      svgEl('text', { x: 156, y: 139, class: 'svg-zone-title' }, `PRIMARY REGION · ${plan.inputs.region.toUpperCase()}`),
-      svgEl('rect', { x: 512, y: 124, width: 348, height: 282, rx: 7, class: 'svg-standby-zone' }),
-      svgEl('text', { x: 522, y: 139, class: 'svg-zone-title' }, `STANDBY REGION · ${secReg.toUpperCase()}`),
-    );
-
-    if (!inGcp) {
+    // Spanning Band 1: GLOBAL EDGE & ROUTING (full width across Primary + Standby)
+    /** @type {number[]} */
+    const edgeBottomCenterX = [];
+    if (boxes.length > 0) {
+      svg.append(drawSpanningPlane(288, edgeY, 1256, edgeH, 'GLOBAL EDGE & ROUTING', 'tone-gateway'));
+      const totalEdgeW = 1224;
+      const eGap = 20;
+      const widths =
+        boxes.length === 1
+          ? [540]
+          : boxes.length === 2
+            ? [340, totalEdgeW - 340 - eGap]
+            : [272, 430, totalEdgeW - 272 - 430 - 2 * eGap];
+      let curX = 304;
+      const boxY = edgeY + 26;
+      boxes.forEach((b, idx) => {
+        const bw = widths[idx] ?? 320;
+        const aria = `${b.name}: ${b.sub}`;
+        const g = makeNodeGroup(b.id, aria, 'is-recommended');
+        const pw = b.pill ? Math.round(b.pill.length * 6.4 + 16) : 0;
+        const titleMax = Math.max(14, Math.floor((bw - 48 - (pw ? pw + 12 : 0)) / 8.0));
+        g.append(
+          svgEl('title', undefined, aria),
+          svgEl('rect', { x: curX, y: boxY, width: bw, height: 66, rx: 6, class: 'svg-box' }),
+          leftAccentBar(curX, boxY, 66, 4.5),
+          drawGcpGlyph(b.glyph, curX + 12, boxY + 22, 22),
+          svgEl('text', { x: curX + 42, y: boxY + 24, class: 'svg-title' }, clipText(b.name, titleMax)),
+          svgEl('text', { x: curX + 42, y: boxY + 46, class: 'svg-sub' }, clipText(b.sub, Math.floor((bw - 52) / 6.3))),
+        );
+        if (b.pill) {
+          const cls = b.warn ? 'svg-badge-warn' : 'svg-badge-info';
+          const tCls = b.warn ? 'svg-badge-warn-text' : 'svg-badge-info-text';
+          g.append(
+            svgEl('rect', { x: curX + bw - pw - 8, y: boxY + 6, width: pw, height: 16, rx: 8, class: cls }),
+            svgEl('text', { x: curX + bw - pw / 2 - 8, y: boxY + 17, 'text-anchor': 'middle', class: tCls }, b.pill),
+          );
+        }
+        svg.append(g);
+        edgeBottomCenterX.push(Math.round(curX + bw / 2));
+        if (idx < boxes.length - 1) {
+          svg.append(
+            svgEl('path', {
+              d: `M ${curX + bw} ${boxY + 33} L ${curX + bw + eGap - 2} ${boxY + 33}`,
+              class: 'svg-wire-flow',
+              'marker-end': 'url(#arrow-primary)',
+            }),
+          );
+        }
+        curX += bw + eGap;
+      });
+    } else {
       svg.append(
-        svgEl('rect', { x: 150, y: 226, width: 172, height: 92, rx: 5, class: 'svg-ext-zone' }),
-        svgEl('text', { x: 156, y: 237, class: 'svg-zone-title' }, 'EXTERNAL COMPUTE'),
+        svgEl('rect', { x: 288, y: edgeY, width: 1256, height: edgeH, rx: 7, class: 'svg-standby-zone' }),
+        svgEl('text', { x: 916, y: edgeY + 30, 'text-anchor': 'middle', class: 'svg-title' }, v.geOnRuntime ? 'Internal Invocation (No Public Edge / ALB / Cloud Armor)' : 'Direct Runtime Routing (Public Edge & Gateways Deferred)'),
+        svgEl('text', { x: 916, y: edgeY + 52, 'text-anchor': 'middle', class: 'svg-sub' }, v.geOnRuntime ? 'Gemini Enterprise invokes Agent Runtime directly in Primary & Standby regions' : 'Upgrade out of Tier 3 prototype to insert Cloud Armor, Ingress Gateway, and Model Armor'),
       );
     }
 
-    // Primary Region full interactive GCP cards (clean readable 164px / 328px cards — zero abbreviations!)
+    // Side-by-side Primary (x=288..982) + Standby (x=1016..1544) Regions
     svg.append(
-      drawPillarBox('gateway', plan.pillars.gateway, plan, checks, 154, 148, 162, 74),
-      drawPillarBox('guardrails', plan.pillars.guardrails, plan, checks, 324, 148, 162, 74),
-      drawPillarBox('deploy', plan.pillars.deploy, plan, checks, 154, 240, 162, 74, { subOverride: `Region: ${plan.inputs.region}` }),
-      drawPillarBox('identity', plan.pillars.identity, plan, checks, 324, 240, 162, 74),
-      drawPillarBox('tools', plan.pillars.tools, plan, checks, 154, 326, 332, 74),
+      svgEl('rect', { x: 288, y: regTop, width: 694, height: regH, rx: 7, class: 'svg-project-zone' }),
+      svgEl('text', { x: 300, y: regTop + 17, class: 'svg-zone-title' }, `PRIMARY REGION · ${plan.inputs.region.toUpperCase()}`),
+      svgEl('rect', { x: 1016, y: regTop, width: 528, height: regH, rx: 7, class: 'svg-standby-zone' }),
+      svgEl('text', { x: 1028, y: regTop + 17, class: 'svg-zone-title' }, `STANDBY REGION · ${secReg.toUpperCase()}`),
     );
 
-    // Standby Region mirrored GCP cards (complete product names so customer sees full failover setup)
+    const pX = /** @type {const} */ ([308, 530, 752]);
+    const pW = 208;
+    const cardH = 80;
+    /** @type {Record<string, { x: number, y: number, w: number, h: number }>} */
+    const pPos = {};
+
+    if (rowAY > 0) {
+      mrRowA.forEach((cid, idx) => {
+        const cx = pX[idx] ?? pX[0];
+        pPos[cid] = { x: cx, y: rowAY, w: pW, h: cardH };
+        svg.append(drawComponentCard(cid, plan, cx, rowAY, pW, cardH));
+      });
+    }
+
+    pPos.compute = { x: pX[0], y: rowBY, w: pW, h: cardH };
+    pPos.identity = { x: pX[1], y: rowBY, w: pW, h: cardH };
     svg.append(
-      drawStandbyCard('gateway', 'Standby Gateway', plan.pillars.gateway.selectedOption.shortName, `Region: ${secReg}`, 520, 148, 162, 74),
-      drawStandbyCard('guardrails', 'Standby Guardrails', plan.pillars.guardrails.selectedOption.shortName, `Policy synced to ${secReg}`, 690, 148, 162, 74),
-      drawStandbyCard('deploy', 'Standby Compute', `${fwShort} on ${hostLabel}`, `Region: ${secReg}`, 520, 240, 162, 74),
-      drawStandbyCard('identity', 'Standby Identity', inGcp && isCustEng ? 'project principalSet:// IAM' : plan.pillars.identity.selectedOption.shortName, 'Regional Auth / Secrets', 690, 240, 162, 74),
-      drawStandbyCard('tools', 'Standby Egress & Tools', plan.pillars.tools.selectedOption.shortName, 'Mirrored allowlists & SWP', 520, 326, 332, 74),
+      drawComponentCard('compute', plan, pX[0], rowBY, pW, cardH),
+      drawComponentCard('identity', plan, pX[1], rowBY, pW, cardH),
     );
+    if (v.hasSessions) {
+      pPos.sessions = { x: pX[2], y: rowBY, w: pW, h: cardH };
+      svg.append(drawComponentCard('sessions', plan, pX[2], rowBY, pW, cardH));
+    }
 
-    // Bottom Global Control, Registry, Multi-Region State & Observability Band (y=428..556)
+    if (rowCY > 0) {
+      mrRowC.forEach((cid, idx) => {
+        const cx = pX[idx] ?? pX[0];
+        pPos[cid] = { x: cx, y: rowCY, w: pW, h: cardH };
+        svg.append(drawComponentCard(cid, plan, cx, rowCY, pW, cardH));
+      });
+    }
+
+    if (rowDY > 0) {
+      if (v.hasGatewayOut) {
+        pPos['gateway-out'] = { x: pX[0], y: rowDY, w: pW, h: cardH };
+        svg.append(drawComponentCard('gateway-out', plan, pX[0], rowDY, pW, cardH));
+      }
+      if (plan.inputs.sandbox) {
+        pPos['sandbox-exec'] = { x: pX[1], y: rowDY, w: pW, h: cardH };
+        svg.append(drawComponentCard('sandbox-exec', plan, pX[1], rowDY, pW, cardH));
+      }
+      if (v.hasMemoryBank) {
+        pPos['memory-bank'] = { x: pX[2], y: rowDY, w: pW, h: cardH };
+        svg.append(drawComponentCard('memory-bank', plan, pX[2], rowDY, pW, cardH));
+      }
+    }
+
+    // Standby Region mirrored GCP cards
+    const sX = /** @type {const} */ ([1028, 1286]);
+    const sW = 246;
+    if (rowAY > 0) {
+      if (v.hasGatewayIn) svg.append(drawStandbyCard('gateway-in', 'Standby Gateway', componentDisplay(plan, 'gateway-in').product, `Region: ${secReg}`, sX[0], rowAY, sW, cardH));
+      if (v.hasModelArmor) svg.append(drawStandbyCard('model-armor', 'Standby Model Armor', componentDisplay(plan, 'model-armor').product, `Synced to ${secReg}`, sX[v.hasGatewayIn ? 1 : 0] ?? sX[0], rowAY, sW, cardH));
+    }
     svg.append(
-      svgEl('rect', { x: 146, y: 424, width: 714, height: 134, rx: 7, class: 'svg-project-zone' }),
-      svgEl('text', { x: 156, y: 439, class: 'svg-zone-title' }, 'GLOBAL / MULTI-REGION CONTROL, STATE & OBSERVABILITY'),
+      drawStandbyCard('compute', 'Standby Compute', `${fwShort} on ${hostLabel}`, `Region: ${secReg}`, sX[0], rowBY, sW, cardH),
+      drawStandbyCard('identity', 'Standby Identity', v.inGcp && isCustEng ? 'principalSet:// IAM' : componentDisplay(plan, 'identity').product, 'Regional Auth / WIF', sX[1], rowBY, sW, cardH),
     );
+    if (rowCY > 0) {
+      let sC = 0;
+      if (v.hasAuthManager) {
+        svg.append(drawStandbyCard('auth-manager', 'Standby Auth Mgr', 'Agent Auth Manager', `Synced to ${secReg}`, sX[sC] ?? sX[0], rowCY, sW, cardH));
+        sC++;
+      }
+      if (v.hasHashiCorpVault || v.hasSecretManager) {
+        const vGlyph = v.hasHashiCorpVault ? 'hashicorp-vault' : 'secret-manager';
+        const vProd = v.hasHashiCorpVault ? 'HashiCorp Vault' : 'Secret Manager';
+        const vSub = v.hasHashiCorpVault ? 'Dynamic Lease' : 'Regional Vault';
+        svg.append(drawStandbyCard(vGlyph, 'Standby Secrets', vProd, vSub, sX[sC] ?? sX[0], rowCY, sW, cardH));
+        sC++;
+      }
+      if (v.hasRag && sC < 2) {
+        const ragD = componentDisplay(plan, 'rag-grounding');
+        svg.append(drawStandbyCard('rag-grounding', `Standby ${ragD.title}`, ragD.product, `Failover index · ${secReg}`, sX[sC] ?? sX[1], rowCY, sW, cardH));
+      }
+    }
+    if (rowDY > 0 && v.hasGatewayOut) {
+      svg.append(drawStandbyCard('gateway-out', 'Standby Egress Gateway', componentDisplay(plan, 'gateway-out').product, 'Bound to Global UAP', sX[0], rowDY, 504, cardH));
+    }
 
-    const regSub = isCustEng ? 'Global UAP + Registry (bound to both gateways)' : plan.pillars.catalog.selectedOption.shortName;
+    // Spanning Band 2: MULTI-REGION DURABLE STATE (wide spanner-dr bar spanning BOTH Primary & Standby!)
+    /** @type {Record<string, { x: number, y: number, w: number, h: number }>} */
+    const spPos = {};
+    if (drH > 0) {
+      svg.append(drawSpanningPlane(288, drY, 1256, drH, 'MULTI-REGION DURABLE STATE', 'tone-memory'));
+      spPos['spanner-dr'] = { x: 304, y: drY + 26, w: 1224, h: 50 };
+      svg.append(drawComponentCard('spanner-dr', plan, 304, drY + 26, 1224, 50));
+    }
+
+    // Spanning Band 3: SECURITY, GOVERNANCE & ENCRYPTION (wide spanning cards)
+    if (govH > 0) {
+      svg.append(drawSpanningPlane(288, govY, 1256, govH, 'SECURITY, GOVERNANCE & ENCRYPTION', 'tone-identity'));
+      const gGap = 18;
+      const gW = Math.min(602, Math.floor((1224 - (govIds.length - 1) * gGap) / govIds.length));
+      govIds.forEach((cid, i) => {
+        const cx = 304 + i * (gW + gGap);
+        spPos[cid] = { x: cx, y: govY + 26, w: gW, h: 68 };
+        svg.append(drawComponentCard(cid, plan, cx, govY + 26, gW, 68));
+      });
+    }
+
+    // Spanning Band 4: OBSERVABILITY, AUDIT & EVALUATION (full-width horizontal foundation bar)
+    svg.append(drawSpanningPlane(288, obsY, 1256, obsH, 'OBSERVABILITY, AUDIT & EVALUATION', 'tone-eval'));
+    const oGap = 18;
+    const oW = Math.min(602, Math.floor((1224 - (obsIds.length - 1) * oGap) / obsIds.length));
+    obsIds.forEach((cid, i) => {
+      const cx = 304 + i * (oW + oGap);
+      spPos[cid] = { x: cx, y: obsY + 26, w: oW, h: 90 };
+      svg.append(drawComponentCard(cid, plan, cx, obsY + 26, oW, 90));
+    });
+
+    // 3. DESTINATIONS & EXTERNAL SIEM ZONE (x=1584..1864, w=280)
     svg.append(
-      drawPillarBox('catalog', plan.pillars.catalog, plan, checks, 156, 448, 228, 100, { titleOverride: 'Global Registry & UAP', subOverride: regSub }),
+      svgEl('rect', { x: 1584, y: 12, width: 280, height: gcpH, rx: 8, class: 'svg-ext-zone' }),
+      svgEl('text', { x: 1596, y: 30, class: 'svg-zone-title' }, 'DESTINATIONS'),
+      svgEl('text', { x: 1794, y: 30, 'text-anchor': 'middle', class: 'svg-micro-muted' }, 'A'),
+      svgEl('text', { x: 1816, y: 30, 'text-anchor': 'middle', class: 'svg-micro-muted' }, 'S'),
+      svgEl('text', { x: 1838, y: 30, 'text-anchor': 'middle', class: 'svg-micro-muted' }, 'J'),
+      svgEl('line', { x1: 1592, y1: 39, x2: 1854, y2: 39, stroke: 'var(--line)', 'stroke-width': 1 }),
     );
 
-    // Center card inside global band: discrete durable GCP service box (zero "/" composite labels)
-    const stateTitle = isCustEng ? 'Cloud Spanner' : 'Secret Manager';
-    const stateProduct = isCustEng ? 'Multi-Region Instance' : 'Multi-Region Replication';
-    const stateSub = isCustEng ? 'Engineered DR · durable state' : '99.95% Secrets SLA · Global KMS';
-    const stateG = makeNodeGroup('resilience', `${stateTitle}: ${stateProduct}. ${stateSub}`, 'is-recommended');
-    stateG.removeAttribute('data-node');
-    stateG.append(
-      svgEl('rect', { x: 394, y: 448, width: 224, height: 100, rx: 6, class: 'svg-box' }),
-      leftAccentBar(394, 448, 100, 4.5),
-      svgEl('text', { x: 405, y: 466, class: 'svg-title' }, stateTitle),
-      drawGcpGlyph(isCustEng ? 'dest:google' : 'identity', 405, 475, 20),
-      textLines(433, 486, wrapLines(stateProduct, 24, 2), 13.5, 'svg-label'),
-      svgEl('text', { x: 405, y: 539, class: isCustEng ? 'svg-badge-warn-text' : 'svg-micro-muted' }, stateSub),
-    );
-    svg.append(stateG);
-
-    svg.append(drawPillarBox('observe', plan.pillars.observe, plan, checks, 628, 448, 224, 100));
-
-    // 3. Destinations zone (x=880..1072, w=192, h=556)
-    svg.append(
-      svgEl('rect', { x: 880, y: 10, width: 192, height: 556, rx: 8, class: 'svg-ext-zone' }),
-      svgEl('text', { x: 888, y: 27, class: 'svg-zone-title' }, 'DESTINATIONS'),
-      svgEl('text', { x: 1012, y: 27, 'text-anchor': 'middle', class: 'svg-micro-muted' }, 'A'),
-      svgEl('text', { x: 1034, y: 27, 'text-anchor': 'middle', class: 'svg-micro-muted' }, 'S'),
-      svgEl('text', { x: 1056, y: 27, 'text-anchor': 'middle', class: 'svg-micro-muted' }, 'J'),
-      svgEl('line', { x1: 886, y1: 35, x2: 1066, y2: 35, stroke: 'var(--line)', 'stroke-width': 1 }),
-    );
-
-    const dests = plan.destinations.filter((d) => d.kind !== 'platform' && d.kind !== 'blocked');
-    const maxDests = Math.max(1, dests.length);
-    const gap = 10;
-    const availH = 490;
-    const rowH = Math.min(80, Math.floor((availH - (maxDests - 1) * gap) / maxDests));
-    const startY = 48;
-    /** @type {{ nodeId: SvgNodeId, yMid: number }[]} */
+    const dests = listDestinations(plan);
+    const maxDestH = v.hasSiem ? Math.max(240, obsY - 68) : gcpH - 54;
+    const gap = 12;
+    const rowH = Math.min(92, Math.floor((maxDestH - (dests.length - 1) * gap) / Math.max(1, dests.length)));
+    const startY = 56;
+    /** @type {{ nodeId: ComponentId, yMid: number }[]} */
     const destTargets = [];
     dests.forEach((dest, i) => {
       const yPos = startY + i * (rowH + gap);
-      svg.append(drawDestNode(dest, 888, yPos, 176, rowH));
+      svg.append(drawDestNode(dest, plan, 1598, yPos, 252, rowH));
       destTargets.push({ nodeId: DEST_NODES[dest.kind], yMid: Math.round(yPos + rowH / 2) });
     });
 
-    // Animated & numbered Google Cloud Architecture connectors
-    const gwDeferred = plan.pillars.gateway.verdict === 'defer' || !plan.pillars.gateway.selectedOption.available;
-    const guardGap = plan.pillars.guardrails.verdict === 'defer' || !plan.pillars.guardrails.selectedOption.available;
-    const routingOutX = edgeRouterBoxes(plan).boxes.length === 2 ? 560 : 720;
-    const wires = [
-      // 1: Caller -> Global Edge Cloud Armor
-      connector('M 112 230 L 128 230 L 128 73 L 144 73', gwDeferred ? 'gap' : 'flow', ['caller', 'resilience', 'gateway'], {
-        pill: { x: 128, y: 148, text: 'HTTPS' },
-        step: { x: 128, y: 73, n: 1 },
-      }),
-      // 2a: Global Edge Router -> Primary Region Gateway
-      connector(`M ${routingOutX} 102 L ${routingOutX} 113 L 235 113 L 235 146`, gwDeferred ? 'gap' : 'flow', ['resilience', 'gateway'], {
-        step: { x: 235, y: 113, n: 2 },
-      }),
-      // Standby failover fan-out: Global Edge Router -> Standby Gateway
-      connector(`M ${Math.max(routingOutX, 601)} 102 L ${Math.max(routingOutX, 601)} 113 L 601 113 L 601 146`, 'control', ['resilience', 'deploy'], {
-        pill: { x: 648, y: 113, text: 'Failover' },
-      }),
-      // 3: Gateway -> Guardrails -> Compute
-      connector('M 316 185 L 322 185', guardGap ? 'gap' : 'flow', ['gateway', 'guardrails']),
-      connector('M 235 222 L 235 238', 'flow', ['gateway', 'deploy'], {
-        step: { x: 215, y: 230, n: 3 },
-      }),
-      // 4: Compute <-> Identity & Tools
-      connector('M 316 277 L 322 277', 'control', ['deploy', 'identity']),
-      connector('M 235 314 L 235 324', 'flow', ['deploy', 'tools'], {
-        step: { x: 215, y: 319, n: 4 },
-      }),
-      // CI/CD & IaC Policy Sync between Primary & Standby Regions
-      connector('M 494 277 L 510 277', 'control', ['deploy', 'gateway'], {
-        pill: { x: 502, y: 256, text: 'IaC Sync' },
-        bidirectional: true,
-      }),
-      // Region -> Global UAP/Registry, External State, and OTLP Telemetry
-      connector('M 270 400 L 270 446', 'control', ['tools', 'catalog']),
-      connector('M 442 400 L 442 446', 'control', ['deploy', 'resilience'], {
-        pill: { x: 442, y: 415, text: isCustEng ? 'State Sync' : 'Secrets' },
-      }),
-      connector('M 686 400 L 686 446', 'control', ['deploy', 'observe'], {
-        pill: { x: 740, y: 446, text: 'OTLP' },
-        step: { x: 686, y: 432, n: 6 },
-      }),
-    ];
+    if (v.hasSiem) {
+      svg.append(
+        svgEl('line', { x1: 1592, y1: obsY + 8, x2: 1854, y2: obsY + 8, stroke: 'var(--line)', 'stroke-width': 1, 'stroke-dasharray': '4 3' }),
+        drawComponentCard('external-siem', plan, 1598, obsY + 26, 252, 90),
+      );
+    }
 
-    // 5: Primary Tools -> Destinations trunk; badge 5 sits cleanly on the last drawn wire at (838, 415) in the 406..424 corridor
-    destTargets.forEach((target, idx) => {
+    // Multi-Region Dynamic Wires across Spanning Planes
+    const callerOutY = byoIdp ? callerY + 205 : callerY + 64;
+    const callerWireStart = byoIdp ? ['caller', 'idp-byo'] : ['caller'];
+    /** @type {SVGGElement[]} */
+    const wires = [];
+
+    if (byoIdp) {
+      wires.push(connector(`M 130 ${callerY + 128} L 130 ${callerY + 156}`, 'control', ['caller', 'idp-byo'], { pill: { x: 130, y: callerY + 142, text: 'SSO' } }));
+    }
+
+    if (boxes.length > 0) {
+      const lastEdgeX = edgeBottomCenterX[edgeBottomCenterX.length - 1] ?? 1200;
+      const lastEdgeNode = boxes[boxes.length - 1]?.id ?? 'global-alb';
+      const eMidY = edgeY + 59;
       wires.push(
-        connector(`M 486 363 L 502 363 L 502 415 L 874 415 L 874 ${target.yMid} L 886 ${target.yMid}`, 'flow', ['tools', 'catalog', target.nodeId], {
-          ...(idx === destTargets.length - 1 ? { step: { x: 838, y: 415, n: 5 } } : {}),
+        connector(`M 232 ${callerOutY} L 258 ${callerOutY} L 258 ${eMidY} L 302 ${eMidY}`, 'flow', [.../** @type {ComponentId[]} */ (callerWireStart), boxes[0]?.id ?? 'cloud-armor'], {
+          pill: { x: 258, y: Math.round((callerOutY + eMidY) / 2), text: byoIdp ? 'OIDC' : 'HTTPS' },
+          step: { x: 288, y: eMidY, n: 1 },
         }),
       );
-    });
+      const mrTarget = mrRowA[0];
+      const handoffY = edgeY + edgeH + 4;
+      if (mrTarget && pPos[mrTarget] && rowAY > 0) {
+        const tCx = Math.round(pPos[mrTarget].x + pPos[mrTarget].w / 2);
+        wires.push(
+          connector(`M ${lastEdgeX} ${edgeY + 92} L ${lastEdgeX} ${handoffY} L ${tCx} ${handoffY} L ${tCx} ${rowAY - 2}`, 'flow', [lastEdgeNode, mrTarget], {
+            step: { x: tCx, y: handoffY, n: 2 },
+          }),
+        );
+      } else {
+        wires.push(
+          connector(`M ${lastEdgeX} ${edgeY + 92} L ${lastEdgeX} ${handoffY} L 298 ${handoffY} L 298 ${rowBY + 40} L 306 ${rowBY + 40}`, 'flow', [lastEdgeNode, 'compute'], {
+            step: { x: 298, y: rowBY - 12, n: 2 },
+          }),
+        );
+      }
+      wires.push(
+        connector(`M ${lastEdgeX} ${edgeY + 92} L ${lastEdgeX} ${handoffY} L 1151 ${handoffY} L 1151 ${rowAY > 0 ? rowAY - 2 : rowBY - 2}`, 'control', [lastEdgeNode, 'compute'], {
+          pill: { x: 1151, y: handoffY, text: 'Failover' },
+        }),
+      );
+    } else {
+      const cmpMidY = rowBY + 40;
+      wires.push(
+        connector(`M 232 ${callerOutY} L 258 ${callerOutY} L 258 ${cmpMidY} L 306 ${cmpMidY}`, v.gwDeferred && !v.geOnRuntime ? 'gap' : 'flow', [.../** @type {ComponentId[]} */ (callerWireStart), 'compute'], {
+          pill: { x: 258, y: Math.round((callerOutY + cmpMidY) / 2), text: v.geOnRuntime ? 'GE Direct' : 'Direct' },
+          step: { x: 292, y: cmpMidY, n: 1 },
+        }),
+      );
+    }
+
+    // Row A sequence & handoff to Compute
+    if (rowAY > 0) {
+      for (let i = 0; i < mrRowA.length - 1; i++) {
+        const a = mrRowA[i];
+        const b = mrRowA[i + 1];
+        if (!a || !b || !pPos[a] || !pPos[b]) continue;
+        wires.push(connector(`M ${pPos[a].x + pW} ${rowAY + 40} L ${pPos[b].x - 2} ${rowAY + 40}`, 'flow', [a, b]));
+      }
+      const mrIng = pPos['gateway-in'] ? 'gateway-in' : pPos['model-armor'] ? 'model-armor' : undefined;
+      if (mrIng && pPos[mrIng]) {
+        const ingBox = pPos[mrIng];
+        const corrY = rowAY + 91;
+        wires.push(
+          connector(`M ${ingBox.x + 104} ${rowAY + cardH} L ${ingBox.x + 104} ${corrY} L ${pX[0] + 104} ${corrY} L ${pX[0] + 104} ${rowBY - 2}`, 'flow', [mrIng, 'compute'], {
+            step: { x: pX[0] + 74, y: corrY, n: 3 },
+          }),
+        );
+      }
+    }
+
+    // IaC Sync between Primary & Standby + Compute -> Identity (Federated SPIFFE/OIDC/IAM)
+    wires.push(
+      connector(`M 982 ${rowBY + 40} L 1014 ${rowBY + 40}`, 'control', ['compute', 'identity'], {
+        pill: { x: 998, y: rowBY + 18, text: 'IaC Sync' },
+        bidirectional: true,
+      }),
+      connector(`M ${pX[0] + pW} ${rowBY + 40} L ${pX[1] - 2} ${rowBY + 40}`, 'control', ['compute', 'identity']),
+      connector(`M ${pX[0] + 150} ${rowBY} L ${pX[0] + 150} ${rowBY - 12} L ${pX[1] + 64} ${rowBY - 12} L ${pX[1] + 64} ${rowBY - 2}`, 'control', ['compute', 'identity'], {
+        pill: { x: Math.round((pX[0] + 150 + pX[1] + 64) / 2), y: rowBY - 12, text: federatedLabelFor('identity', plan) },
+      }),
+    );
+
+    // Row C Auth Manager / Secret Manager / HashiCorp Vault / Search & RAG wiring
+    if (rowCY > 0) {
+      const midBC = rowBY + cardH + 11;
+      if (v.hasAuthManager && pPos['auth-manager']) {
+        const am = pPos['auth-manager'];
+        wires.push(
+          connector(`M ${pX[1] + 50} ${rowBY + cardH} L ${pX[1] + 50} ${midBC} L ${am.x + 104} ${midBC} L ${am.x + 104} ${rowCY - 2}`, 'control', ['identity', 'auth-manager'], {
+            pill: { x: am.x + 178, y: midBC, text: 'SPIFFE' },
+          }),
+        );
+        if (v.hasSecretManager && pPos['secret-manager']) {
+          wires.push(connector(`M ${am.x + pW} ${rowCY + 40} L ${pPos['secret-manager'].x - 2} ${rowCY + 40}`, 'control', ['auth-manager', 'secret-manager']));
+        }
+        if (pPos['gateway-out'] && rowDY > 0) {
+          wires.push(
+            connector(`M ${am.x + 104} ${rowCY + cardH} L ${am.x + 104} ${rowDY - 2}`, 'control', ['auth-manager', 'gateway-out'], {
+              pill: { x: am.x + 104, y: rowCY + cardH + 11, text: plan.inputs.creds === 'user' ? 'Brokered 3LO' : 'Brokered 2LO' },
+            }),
+          );
+        }
+        if (plan.inputs.creds === 'user') {
+          wires.push(
+            connector(`M 232 ${callerY + 62} L 266 ${callerY + 62} L 266 ${rowCY + 30} L ${am.x - 2} ${rowCY + 30}`, 'control', ['caller', 'auth-manager'], {
+              pill: { x: 266, y: Math.round((callerY + 62 + rowCY + 30) / 2), text: '3LO' },
+              bidirectional: true,
+            }),
+          );
+        }
+      } else if (v.hasHashiCorpVault && pPos['hashicorp-vault']) {
+        const hcv = pPos['hashicorp-vault'];
+        wires.push(
+          connector(`M ${pX[1] + 50} ${rowBY + cardH} L ${pX[1] + 50} ${midBC} L ${hcv.x + 104} ${midBC} L ${hcv.x + 104} ${rowCY - 2}`, 'control', ['identity', 'hashicorp-vault'], {
+            pill: { x: Math.round((pX[1] + 50 + hcv.x + 104) / 2), y: midBC, text: 'SPIFFE JWT' },
+          }),
+        );
+        if (pPos['gateway-out'] && rowDY > 0) {
+          const midCD = rowCY + cardH + 11;
+          wires.push(
+            connector(`M ${pPos['gateway-out'].x + 168} ${rowDY} L ${pPos['gateway-out'].x + 168} ${midCD} L ${hcv.x + 104} ${midCD} L ${hcv.x + 104} ${rowCY + cardH + 2}`, 'control', ['gateway-out', 'hashicorp-vault'], {
+              pill: { x: Math.round((pPos['gateway-out'].x + 168 + hcv.x + 104) / 2), y: midCD, text: 'Allowlist Vault' },
+            }),
+          );
+        }
+      } else if (v.hasSecretManager && pPos['secret-manager']) {
+        const sm = pPos['secret-manager'];
+        wires.push(
+          connector(`M ${pX[1] + 50} ${rowBY + cardH} L ${pX[1] + 50} ${midBC} L ${sm.x + 104} ${midBC} L ${sm.x + 104} ${rowCY - 2}`, 'control', ['identity', 'secret-manager'], {
+            pill: { x: Math.round((pX[1] + 50 + sm.x + 104) / 2), y: midBC, text: 'IAM / WIF' },
+          }),
+        );
+      }
+      if (v.hasRag && pPos['rag-grounding']) {
+        const rag = pPos['rag-grounding'];
+        wires.push(
+          connector(`M ${pX[0] + 188} ${rowBY + cardH} L ${pX[0] + 188} ${midBC - 3} L ${rag.x + 40} ${midBC - 3} L ${rag.x + 40} ${rowCY - 2}`, 'flow', ['compute', 'rag-grounding'], {
+            pill: { x: rag.x - 42, y: midBC - 3, text: 'Ground' },
+          }),
+        );
+      }
+    }
+
+    // Egress / Outbound Wiring -> Destinations (Step 4 & Step 5)
+    const trunkY = regBottom - 8;
+    if (pPos['gateway-out'] && rowDY > 0) {
+      wires.push(
+        connector(`M ${pX[0]} ${rowBY + 40} L 298 ${rowBY + 40} L 298 ${rowDY + 40} L ${pX[0] - 2} ${rowDY + 40}`, plan.pillars.tools.verdict === 'defer' ? 'control' : 'flow', ['compute', 'gateway-out'], {
+          step: { x: 298, y: rowCY > 0 ? rowCY + 40 : Math.round((rowBY + rowDY) / 2) + 40, n: 4 },
+        }),
+      );
+      if (plan.inputs.sandbox && pPos['sandbox-exec']) {
+        wires.push(connector(`M ${pX[0] + pW} ${rowDY + 40} L ${pX[1] - 2} ${rowDY + 40}`, 'control', ['gateway-out', 'sandbox-exec']));
+      }
+      destTargets.forEach((target, idx) => {
+        wires.push(
+          connector(`M ${pX[0] + 54} ${rowDY + cardH} L ${pX[0] + 54} ${trunkY} L 1568 ${trunkY} L 1568 ${target.yMid} L 1596 ${target.yMid}`, 'flow', ['gateway-out', ...(spPos.catalog ? [/** @type {ComponentId} */ ('catalog')] : []), target.nodeId], {
+            ...(idx === destTargets.length - 1 ? { step: { x: 1568, y: trunkY, n: 5 } } : {}),
+          }),
+        );
+      });
+    } else {
+      const srcNode = v.hasApigeeEdge && boxes.length ? 'apigee-edge' : 'compute';
+      const wKind = v.hasApigeeEdge ? 'flow' : 'gap';
+      destTargets.forEach((target, idx) => {
+        wires.push(
+          connector(`M 298 ${rowBY + 40} L 298 ${trunkY} L 1568 ${trunkY} L 1568 ${target.yMid} L 1596 ${target.yMid}`, wKind, [srcNode, target.nodeId], {
+            ...(idx === destTargets.length - 1 ? { step: { x: 1568, y: trunkY, n: 5 } } : {}),
+          }),
+        );
+      });
+    }
+
+    // Multi-Region Durable State Plane drops (Primary + Standby cleanly into wide Spanner DR bar)
+    if (drH > 0 && spPos['spanner-dr']) {
+      const drWireY = drY - 7;
+      const pSrc = pPos.sessions ? 'sessions' : 'compute';
+      const pXDrop = pPos.sessions ? pX[2] + 104 : pX[0] + 170;
+      const pYStart = rowBY + cardH;
+      wires.push(
+        connector(`M ${pXDrop} ${pYStart} L ${pXDrop} ${drY + 24}`, 'control', [/** @type {ComponentId} */ (pSrc), 'spanner-dr'], {
+          pill: { x: pXDrop, y: drWireY, text: 'State Sync' },
+        }),
+        connector(`M 1151 ${rowBY + cardH} L 1151 ${drY + 24}`, 'control', ['compute', 'spanner-dr'], {
+          pill: { x: 1151, y: drWireY, text: 'Standby State' },
+        }),
+      );
+    }
+
+    // Security, Governance & Encryption Spanning Plane upward wires
+    if (govH > 0) {
+      const govWireY = govY - 7;
+      if (spPos['access-uap'] && pPos['gateway-out'] && rowDY > 0) {
+        const uapCx = Math.round(spPos['access-uap'].x + 90);
+        wires.push(
+          connector(`M ${uapCx} ${govY + 26} L ${uapCx} ${govWireY} L ${pX[0] + 152} ${govWireY} L ${pX[0] + 152} ${rowDY + cardH + 2}`, 'control', ['access-uap', 'gateway-out'], {
+            pill: { x: pX[0] + 152, y: govWireY, text: 'Global UAP' },
+          }),
+          connector(`M ${uapCx + 80} ${govY + 26} L ${uapCx + 80} ${govWireY} L 1280 ${govWireY} L 1280 ${rowDY + cardH + 2}`, 'control', ['access-uap', 'gateway-out'], {
+            pill: { x: 1280, y: govWireY, text: 'Mirrored UAP' },
+          }),
+        );
+      }
+      if (spPos.catalog && pPos['auth-manager'] && rowCY > 0) {
+        const catCx = Math.round(spPos.catalog.x + spPos.catalog.w / 2);
+        wires.push(
+          connector(`M ${pPos['auth-manager'].x + 178} ${rowCY + cardH} L ${pPos['auth-manager'].x + 178} ${govWireY} L ${catCx} ${govWireY} L ${catCx} ${govY + 24}`, 'control', ['auth-manager', 'catalog'], {
+            pill: { x: catCx, y: govWireY, text: 'Auth Bind' },
+            bidirectional: true,
+          }),
+        );
+      }
+      if (spPos['kms-ekm']) {
+        const kmsX = Math.max(1380, Math.round(spPos['kms-ekm'].x + spPos['kms-ekm'].w - 72));
+        const target = spPos['spanner-dr'] ? 'spanner-dr' : pPos['secret-manager'] ? 'secret-manager' : 'compute';
+        if (spPos[target]) {
+          wires.push(
+            connector(`M ${kmsX} ${govY + 26} L ${kmsX} ${drY + 76}`, 'control', ['kms-ekm', target], {
+              pill: { x: kmsX, y: govWireY, text: plan.inputs.encryption === 'ekm' ? 'EKM' : 'CMEK' },
+            }),
+          );
+        }
+      }
+    }
+
+    // Observability Foundation Bar wires
+    if (spPos['cloud-trace-log']) {
+      const tr = spPos['cloud-trace-log'];
+      const trCx = Math.round(tr.x + tr.w / 2);
+      const obsWireY = obsY - 7;
+      wires.push(
+        connector(`M 298 ${rowBY + 40} L 298 ${obsWireY} L ${trCx} ${obsWireY} L ${trCx} ${obsY + 24}`, 'control', ['compute', 'cloud-trace-log'], {
+          pill: { x: 368, y: obsWireY, text: 'OTLP' },
+          step: { x: trCx, y: obsWireY, n: 6 },
+        }),
+      );
+      if (v.hasEvalEngine && spPos['eval-engine']) {
+        const ev = spPos['eval-engine'];
+        wires.push(
+          connector(`M ${tr.x + tr.w} ${obsY + 71} L ${ev.x - 2} ${obsY + 71}`, 'control', ['cloud-trace-log', 'eval-engine'], {
+            pill: { x: Math.round((tr.x + tr.w + ev.x) / 2), y: obsY + 52, text: 'Spans' },
+          }),
+        );
+      }
+      if (v.hasSiem && spPos['log-router-pubsub']) {
+        const lr = spPos['log-router-pubsub'];
+        const lrCx = Math.round(lr.x + lr.w / 2);
+        wires.push(
+          connector(`M ${trCx + 42} ${obsY + 26} L ${trCx + 42} ${obsWireY} L ${lrCx} ${obsWireY} L ${lrCx} ${obsY + 24}`, 'control', ['cloud-trace-log', 'log-router-pubsub'], {
+            pill: { x: Math.round((trCx + 42 + lrCx) / 2), y: obsWireY, text: 'Log Sink' },
+          }),
+          connector(`M ${lr.x + lr.w} ${obsY + 71} L 1596 ${obsY + 71}`, 'control', ['log-router-pubsub', 'external-siem'], {
+            pill: { x: 1568, y: obsY + 52, text: 'HEC' },
+          }),
+        );
+      }
+    }
+
     wireGroups = wires;
     svg.append(...wires);
 
-    // Live-only footer (untruncated)
     const r = plan.resilience;
     svg.append(
       svgEl(
         'g',
         { 'data-live-only': 'true' },
-        svgEl('rect', { x: 8, y: 574, width: 1064, height: 36, rx: 6, class: 'svg-footer-bg' }),
-        svgEl('text', { x: 20, y: 596, class: 'svg-footer-text' }, `${fwShort} on ${hostLabel} (${regionDesc}) · ${CRITICALITY_SHORT[plan.inputs.criticality]} · ${r.rpoTarget} / ${r.rtoTarget}`),
-        svgEl('text', { x: 1060, y: 596, 'text-anchor': 'end', class: 'svg-footer-muted' }, `A = Allowed · S = Screened · J = Judged · Checked ${CHECKED_ON}`),
+        svgEl('rect', { x: 16, y: footerY, width: 1848, height: 34, rx: 6, class: 'svg-footer-bg' }),
+        svgEl('text', { x: 28, y: footerY + 21, class: 'svg-footer-text' }, `${fwShort} on ${hostLabel} (${regionDesc}) · ${plan.pillars.model.selectedOption.shortName} · ${CRITICALITY_SHORT[plan.inputs.criticality]} · ${r.rpoTarget}/${r.rtoTarget}`),
+        svgEl('text', { x: 1852, y: footerY + 21, 'text-anchor': 'end', class: 'svg-footer-muted' }, `A = Allowed · S = Screened · J = Judged · Checked ${CHECKED_ON}`),
       ),
     );
   };
 
   /**
-   * Renders the portrait mobile (336x...) Google Cloud Reference Architecture.
-   * Shows Global Failover / Edge Tier (no fake HA/DR box) -> Primary + Standby regions -> Control & Destinations.
+   * Mobile Portrait Stack (`<= 860px`): vertical sequence of ONLY active deployed ComponentId cards.
    * @param {Plan} plan
-   * @param {Check[]} checks
    */
-  const renderMobile = (plan, checks) => {
-    svg.setAttribute('viewBox', '0 0 336 960');
-    const style = svgEl('style', { 'data-svg-styles': '' }, SVG_CSS);
-    svg.replaceChildren(style, renderDefs(), svgEl('rect', { x: 0, y: 0, width: 336, height: 960, class: 'svg-bg' }));
+  const renderMobile = (plan) => {
+    const W = 336;
+    const v = stageVisibility(plan);
+    const byoIdp = plan.inputs.idpStack === 'byo-idp';
 
-    const inGcp = plan.inputs.host !== 'other';
-    const regionDesc = plan.multiRegionActive && plan.secondaryRegion ? `${plan.inputs.region} + ${plan.secondaryRegion}` : plan.inputs.region;
+    /** @type {ComponentId[]} */
+    const stackIds = [
+      ...(byoIdp ? [/** @type {ComponentId} */ ('idp-byo')] : []),
+      ...(v.hasCloudArmor ? [/** @type {ComponentId} */ ('cloud-armor')] : []),
+      ...(v.hasApigeeEdge ? [/** @type {ComponentId} */ ('apigee-edge')] : []),
+      ...(v.hasGatewayIn ? [/** @type {ComponentId} */ ('gateway-in')] : []),
+      ...(v.hasModelArmor ? [/** @type {ComponentId} */ ('model-armor')] : []),
+      ...(v.hasSemanticGov ? [/** @type {ComponentId} */ ('semantic-gov')] : []),
+      'compute',
+      'identity',
+      ...(v.hasAuthManager ? [/** @type {ComponentId} */ ('auth-manager')] : []),
+      ...(v.hasHashiCorpVault ? [/** @type {ComponentId} */ ('hashicorp-vault')] : v.hasSecretManager ? [/** @type {ComponentId} */ ('secret-manager')] : []),
+      ...(v.hasKmsEkm ? [/** @type {ComponentId} */ ('kms-ekm')] : []),
+      ...(v.hasSessions ? [/** @type {ComponentId} */ ('sessions')] : []),
+      ...(v.hasMemoryBank ? [/** @type {ComponentId} */ ('memory-bank')] : []),
+      ...(v.hasSpannerDr ? [/** @type {ComponentId} */ ('spanner-dr')] : []),
+      ...(v.hasRag ? [/** @type {ComponentId} */ ('rag-grounding')] : []),
+      ...(v.hasGatewayOut ? [/** @type {ComponentId} */ ('gateway-out')] : []),
+      ...(plan.inputs.sandbox ? [/** @type {ComponentId} */ ('sandbox-exec')] : []),
+      ...(v.hasAccessUap ? [/** @type {ComponentId} */ ('access-uap')] : []),
+      ...(v.hasCatalog ? [/** @type {ComponentId} */ ('catalog')] : []),
+      'cloud-trace-log',
+      ...(v.hasEvalEngine ? [/** @type {ComponentId} */ ('eval-engine')] : []),
+      ...(v.hasSiem ? [/** @type {ComponentId} */ ('log-router-pubsub'), /** @type {ComponentId} */ ('external-siem')] : []),
+    ];
+
+    const dests = listDestinations(plan);
+    const totalH = 110 + stackIds.length * 78 + dests.length * 56 + 68;
+    currentVw = W;
+    currentVh = totalH;
+    svg.setAttribute('viewBox', `0 0 ${W} ${totalH}`);
+    const style = svgEl('style', { 'data-svg-styles': '' }, SVG_CSS);
+    svg.replaceChildren(style, renderDefs(), svgEl('rect', { x: 0, y: 0, width: W, height: totalH, class: 'svg-bg' }));
+
     const fwShort = capitalize(FRAMEWORK_SHORT[plan.inputs.framework]);
-    const hostLabel = inGcp ? hostShort(plan.inputs.host) : 'Outside Google Cloud';
+    const hostLabel = v.inGcp ? hostShort(plan.inputs.host) : 'Outside Google Cloud';
+    const regionDesc = plan.multiRegionActive && plan.secondaryRegion ? `${plan.inputs.region} + ${plan.secondaryRegion}` : plan.inputs.region;
     svg.setAttribute('data-export-title', `Google Cloud Reference Architecture · ${fwShort} on ${hostLabel} (${regionDesc})`);
-    svg.setAttribute(
-      'data-export-subtitle',
-      `${CRITICALITY_SHORT[plan.inputs.criticality]} · Blueprint ${plan.resilience.rpoTarget} / ${plan.resilience.rtoTarget} (non-SLA) · Checked ${CHECKED_ON}`,
-    );
+    svg.setAttribute('data-export-subtitle', `${CRITICALITY_SHORT[plan.inputs.criticality]} · Checked ${CHECKED_ON}`);
 
     const callerLabel = CALLER_WORDS[plan.inputs.callers].node;
     const callerG = makeNodeGroup('caller', `Caller: ${callerLabel}`, 'is-plain');
     callerG.append(
-      svgEl('rect', { x: 8, y: 8, width: 320, height: 48, rx: 6, class: 'svg-box' }),
-      leftAccentBar(8, 8, 48, 4),
-      drawGcpGlyph('caller', 16, 21, 22),
-      svgEl('text', { x: 46, y: 27, class: 'svg-title' }, 'Caller'),
-      svgEl('text', { x: 46, y: 44, class: 'svg-sub' }, clipText(callerLabel, 34)),
+      svgEl('rect', { x: 8, y: 8, width: 320, height: 50, rx: 6, class: 'svg-box' }),
+      leftAccentBar(8, 8, 50, 4.5),
+      drawGcpGlyph('caller', 18, 22, 22),
+      svgEl('text', { x: 48, y: 28, class: 'svg-title' }, 'Caller'),
+      svgEl('text', { x: 48, y: 46, class: 'svg-sub' }, clipText(callerLabel, 38)),
     );
+    svg.append(callerG);
 
-    const rowGap = 12;
-    const hStd = 80;
-    const edgeY = 92;
-    const edgeH = 62;
-    const gwY = edgeY + edgeH + rowGap;
-    const deployY = gwY + hStd + rowGap;
-    const standbyH = plan.multiRegionActive && plan.secondaryRegion ? 66 : 0;
-    const standbyY = deployY + hStd + rowGap;
-    const idY = (standbyH ? standbyY + standbyH + rowGap : deployY + hStd + rowGap);
-    const guardY = idY + hStd + rowGap;
-    const toolsY = guardY + hStd + rowGap;
-    const catY = toolsY + hStd + rowGap;
-    const obsY = catY + hStd + rowGap;
-    const gcpBottom = obsY + hStd + 10;
-
+    const gcpTop = 76;
+    const gcpH = stackIds.length * 78 + 34;
     svg.append(
-      svgEl('rect', { x: 4, y: 66, width: 328, height: gcpBottom - 66, rx: 8, class: 'svg-gcp-zone' }),
-      svgEl('path', { d: 'M 4 84 L 4 74 Q 4 66 12 66 L 324 66 Q 332 66 332 74 L 332 84 Z', class: 'svg-gcp-header' }),
-      svgEl('text', { x: 12, y: 79, class: 'svg-gcp-header-text' }, clipText(`Google Cloud · ${regionDesc}`, 46)),
+      svgEl('rect', { x: 8, y: gcpTop, width: 320, height: gcpH, rx: 8, class: 'svg-gcp-zone' }),
+      svgEl('path', { d: `M 8 ${gcpTop + 22} L 8 ${gcpTop + 8} Q 8 ${gcpTop} 16 ${gcpTop} L 320 ${gcpTop} Q 328 ${gcpTop} 328 ${gcpTop + 8} L 328 ${gcpTop + 22} Z`, class: 'svg-gcp-header' }),
+      svgEl('text', { x: 18, y: gcpTop + 15, class: 'svg-gcp-header-text' }, `Google Cloud · ${regionDesc}`),
     );
 
-    const gwDeferred = plan.pillars.gateway.verdict === 'defer' || !plan.pillars.gateway.selectedOption.available;
-    const guardGap = plan.pillars.guardrails.verdict === 'defer' || !plan.pillars.guardrails.selectedOption.available;
-
-    const wires = [
-      connector(`M 296 56 L 296 ${edgeY - 2}`, gwDeferred ? 'gap' : 'flow', ['caller', 'resilience'], { step: { x: 296, y: 74, n: 1 } }),
-      connector(`M 168 ${edgeY + edgeH} L 168 ${gwY - 2}`, 'flow', ['resilience', 'gateway'], { step: { x: 168, y: edgeY + edgeH + 6, n: 2 } }),
-      connector(`M 168 ${gwY + hStd} L 168 ${deployY - 2}`, 'flow', ['gateway', 'deploy'], { step: { x: 168, y: gwY + hStd + 6, n: 3 } }),
-      connector(`M 168 ${idY + hStd} L 168 ${guardY - 2}`, guardGap ? 'gap' : 'flow', ['identity', 'guardrails']),
-      connector(`M 168 ${guardY + hStd} L 168 ${toolsY - 2}`, 'flow', ['guardrails', 'tools'], { step: { x: 168, y: guardY + hStd + 6, n: 4 } }),
-      connector(`M 168 ${toolsY + hStd} L 168 ${catY - 2}`, 'control', ['tools', 'catalog']),
-      connector(`M 168 ${catY + hStd} L 168 ${obsY - 2}`, 'control', ['catalog', 'observe']),
-    ];
-
-    svg.append(
-      callerG,
-      drawEdgeOrTopologyBand(plan, 10, edgeY, 316, edgeH, { compact: true }),
-      drawPillarBox('gateway', plan.pillars.gateway, plan, checks, 10, gwY, 316, hStd),
-      drawPillarBox('deploy', plan.pillars.deploy, plan, checks, 10, deployY, 316, hStd),
-    );
-
-    if (standbyH > 0 && plan.secondaryRegion) {
-      const isCustEng = plan.resilience.haMode === 'customer-engineered';
-      svg.append(
-        drawStandbyCard(
-          'deploy',
-          `Standby Region · ${plan.secondaryRegion}`,
-          isCustEng ? 'Mirrored RT + GW + Armor + Spanner/Replay' : `Active-passive / failover in ${plan.secondaryRegion}`,
-          isCustEng ? 'Customer-engineered DR (IaC synced)' : 'Native GCP failover',
-          10,
-          standbyY,
-          316,
-          standbyH,
-        ),
-      );
-      wires.push(
-        connector(`M 168 ${deployY + hStd} L 168 ${standbyY - 2}`, 'control', ['deploy', 'resilience']),
-        connector(`M 168 ${standbyY + standbyH} L 168 ${idY - 2}`, 'flow', ['deploy', 'identity']),
-      );
-    } else {
-      wires.push(connector(`M 168 ${deployY + hStd} L 168 ${idY - 2}`, 'flow', ['deploy', 'identity']));
-    }
-
-    svg.append(
-      drawPillarBox('identity', plan.pillars.identity, plan, checks, 10, idY, 316, hStd),
-      drawPillarBox('guardrails', plan.pillars.guardrails, plan, checks, 10, guardY, 316, hStd),
-      drawPillarBox('tools', plan.pillars.tools, plan, checks, 10, toolsY, 316, hStd),
-      drawPillarBox('catalog', plan.pillars.catalog, plan, checks, 10, catY, 316, hStd),
-      drawPillarBox('observe', plan.pillars.observe, plan, checks, 10, obsY, 316, hStd),
-    );
-
-    const destTitleY = gcpBottom + 20;
-    svg.append(svgEl('text', { x: 10, y: destTitleY, class: 'svg-zone-title' }, 'DESTINATIONS'));
-    const destY = destTitleY + 8;
-    const dests = plan.destinations.filter((d) => d.kind !== 'platform' && d.kind !== 'blocked');
-    const rowH = Math.min(38, Math.floor((148 - Math.max(0, dests.length - 1) * 4) / Math.max(1, dests.length)));
-    dests.forEach((dest, i) => {
-      svg.append(drawDestNode(dest, 10, destY + i * (rowH + 4), 316, rowH));
+    let y = gcpTop + 30;
+    /** @type {SVGGElement[]} */
+    const wires = [];
+    stackIds.forEach((cid, i) => {
+      svg.append(drawComponentCard(cid, plan, 16, y, 304, 68));
+      if (i > 0) {
+        wires.push(connector(`M 168 ${y - 10} L 168 ${y}`, 'flow', [stackIds[i - 1] ?? cid, cid]));
+      }
+      y += 78;
     });
 
-    wires.push(connector(`M 168 ${obsY + hStd} L 168 ${destY - 2}`, 'flow', ['tools', 'catalog', ...(dests[0] ? [DEST_NODES[dests[0].kind]] : [])], { step: { x: 168, y: obsY + hStd + 14, n: 5 } }));
+    const destTop = gcpTop + gcpH + 14;
+    svg.append(
+      svgEl('rect', { x: 8, y: destTop, width: 320, height: dests.length * 56 + 32, rx: 8, class: 'svg-ext-zone' }),
+      svgEl('text', { x: 16, y: destTop + 18, class: 'svg-zone-title' }, 'DESTINATIONS (A · S · J)'),
+    );
+    let dy = destTop + 26;
+    dests.forEach((dest) => {
+      svg.append(drawDestNode(dest, plan, 16, dy, 304, 48));
+      dy += 56;
+    });
+
     wireGroups = wires;
     svg.append(...wires);
 
-    const footerY = Math.max(destY + dests.length * (rowH + 4) + 10, gcpBottom + 168);
-    const totalH = footerY + 38;
-    svg.setAttribute('viewBox', `0 0 336 ${totalH}`);
-    /** @type {Element | null} */ (svg.querySelector('.svg-bg'))?.setAttribute('height', String(totalH));
+    const footerY = totalH - 36;
     svg.append(
       svgEl('rect', { x: 8, y: footerY, width: 320, height: 28, rx: 6, class: 'svg-footer-bg', 'data-live-only': 'true' }),
       svgEl('text', { x: 16, y: footerY + 18, class: 'svg-footer-muted', 'data-live-only': 'true' }, 'A = Allowed · S = Screened · J = Judged'),
     );
   };
 
-  /** Updates selection, hover, and walk-through emphasis classes on SVG nodes and wires. */
+  /** Resolves a ComponentId or PillarId to matching rendered ComponentIds / PillarIds. */
+  const resolveHighlighted = (/** @type {ComponentId | PillarId | null} */ id) => {
+    /** @type {Set<ComponentId | PillarId>} */
+    const set = new Set();
+    if (!id || !model) return set;
+    if (nodeMap.has(id)) {
+      set.add(id);
+      return set;
+    }
+    if (PILLAR_IDS.includes(/** @type {PillarId} */ (id))) {
+      for (const cid of nodeMap.keys()) {
+        if (pillarOfComponent(cid, model.now.inputs) === id) set.add(cid);
+      }
+    }
+    return set;
+  };
+
+  /** Updates selection, hover, and walk-through emphasis classes on unique SVG nodes & wires. */
   const paintEmphasis = () => {
     if (!model) return;
     const hop = currentHop();
-    const lit = new Set(hop ? hop.nodes : hovered ? [hovered] : []);
+    const selSet = resolveHighlighted(model.ui.selected);
+    const lit = new Set(hop ? hop.nodes : [...resolveHighlighted(hovered)]);
     const gap = Boolean(hop && !hop.active);
     svg.classList.toggle('is-walking', hop !== null);
     for (const [id, node] of nodeMap) {
-      const selected = model.ui.selected === id;
+      const selected = selSet.has(id);
       const isLit = lit.has(id);
       node.classList.toggle('is-selected', selected);
       node.setAttribute('aria-pressed', String(selected));
@@ -1516,8 +2775,8 @@ export function createStage(actions) {
       const wireNodes = (wg.getAttribute('data-wire-nodes') ?? '').split(',').filter(Boolean);
       const kind = wg.getAttribute('data-wire-kind') ?? 'control';
       const activeWire = hop
-        ? wireNodes.filter((id) => lit.has(/** @type {SvgNodeId} */ (id))).length >= 2
-        : hovered !== null && wireNodes.includes(hovered);
+        ? wireNodes.filter((id) => lit.has(/** @type {ComponentId} */ (id))).length >= 2
+        : hovered !== null && wireNodes.some((id) => lit.has(/** @type {ComponentId} */ (id)));
       wg.classList.toggle('is-lit', activeWire);
       const pathEl = wg.querySelector('path');
       if (pathEl) {
@@ -1531,14 +2790,21 @@ export function createStage(actions) {
     if (!model) return;
     nodeMap.clear();
     wireGroups = [];
-    if (isMobile) renderMobile(model.now.plan, model.now.checks);
-    else if (model.now.plan.multiRegionActive) renderMultiRegionDesktop(model.now.plan, model.now.checks);
-    else renderSingleDesktop(model.now.plan, model.now.checks);
+    if (isMobile) renderMobile(model.now.plan);
+    else if (model.now.plan.multiRegionActive) renderMultiRegionDesktop(model.now.plan);
+    else renderSingleDesktop(model.now.plan);
     paintEmphasis();
+    if (zoomMode === 'fit') {
+      scale = computeFitScale();
+    }
+    applyTransform();
   };
 
   mobileQuery.addEventListener('change', (event) => {
     isMobile = event.matches;
+    zoomMode = 'fit';
+    panX = 0;
+    panY = 0;
     renderSvg();
   });
 
@@ -1547,57 +2813,67 @@ export function createStage(actions) {
     {
       class: 'stage',
       onclick: (/** @type {MouseEvent} */ event) => {
-        if (event.target instanceof Element && event.target.closest('button, a, [role="button"]')) return;
+        if (suppressNextClick) return;
+        if (event.target instanceof Element && event.target.closest('button, a, [role="button"], .zoom-bar')) return;
         if (model?.ui.selected) actions.select(null);
       },
     },
-    h('header', { class: 'stage-head' }, legend, walk),
-    h('div', { class: 'stage-canvas' }, svg),
+    h('header', { class: 'stage-head' }, legend, zoomBar, walk),
+    canvas,
     caption,
   );
 
   return {
     el,
     svgEl: () => svg,
+    setZoom,
+    zoomFit,
+    zoomReset,
     highlight(node) {
       hovered = node;
       paintEmphasis();
     },
-    flash(parts) {
-      for (const part of parts) {
-        for (const id of nodesOf(part)) flash(nodeMap.get(id));
+    flash(nodes) {
+      for (const id of nodes) {
+        const nodeEl = nodeMap.get(/** @type {ComponentId} */ (id));
+        if (!nodeEl) continue;
+        nodeEl.classList.remove('flash');
+        void nodeEl.getBoundingClientRect();
+        nodeEl.classList.add('flash');
       }
     },
     update(next) {
+      const prevPlan = model?.now.plan;
       model = next;
-      renderSvg();
-
-      const hop = currentHop();
-      const flow = next.now.plan.flow;
-      start.hidden = hop !== null;
-      walking.hidden = hop === null;
-      play.hidden = reducedMotion();
-      if (hop === null && playing) stopPlay();
-      if (hop && next.ui.hop !== null) {
-        const index = Math.min(next.ui.hop, flow.length - 1);
-        setText(count, `${index + 1} of ${flow.length}`);
-        back.disabled = index === 0;
-        forward.disabled = index === flow.length - 1;
-        caption.classList.remove('is-hint');
-        caption.classList.toggle('is-gap', !hop.active);
-        captionGap.hidden = hop.active;
-        setText(captionTitle, `${hop.title}.`);
-        setText(captionText, hop.text);
-        captionSource.hidden = hop.sources.length === 0;
+      if (!prevPlan || prevPlan !== next.now.plan) {
+        renderSvg();
       } else {
-        caption.classList.add('is-hint');
-        caption.classList.remove('is-gap');
-        captionGap.hidden = true;
+        paintEmphasis();
+      }
+
+      const flow = next.now.plan.flow;
+      const walking = next.ui.hop !== null && flow[next.ui.hop];
+      start.hidden = Boolean(walking);
+      controls.hidden = !walking;
+
+      if (walking) {
+        const hopIndex = /** @type {number} */ (next.ui.hop);
+        const hop = flow[hopIndex];
+        if (hop) {
+          back.disabled = hopIndex <= 0;
+          forward.disabled = hopIndex >= flow.length - 1;
+          setText(count, `${hopIndex + 1} / ${flow.length}`);
+          setText(captionTitle, `${hop.title}: `);
+          setText(captionText, hop.text);
+          caption.className = `caption${hop.active ? '' : ' is-gap'}`;
+          captionGap.hidden = hop.active;
+          captionSource.hidden = hop.sources.length === 0;
+        }
+      } else {
         setText(captionTitle, '');
-        setText(
-          captionText,
-          'Click any layer or destination to inspect #1/#2/#3 options and Why/When/When Not. Follow a request walks every hop.',
-        );
+        setText(captionText, 'Click any box to highlight that control and inspect #1/#2/#3 options. Drag to pan, Ctrl+scroll or +/- to zoom.');
+        caption.className = 'caption is-hint';
+        captionGap.hidden = true;
         captionSource.hidden = true;
       }
     },

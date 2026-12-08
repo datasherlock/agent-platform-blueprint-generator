@@ -349,3 +349,28 @@ test('parseConfig is pure and never throws', () => {
   assert.deepEqual(parseConfig(text), parseConfig(text));
   assert.deepEqual(parseConfig(text.replace(/\n/g, '\r\n')), parseConfig(text), 'line endings do not matter');
 });
+
+test('v3 audit: recognizes Secret Manager, Cloud KMS/EKM, Sessions/Memory Bank, Sandbox, Provisioned Throughput, and OTLP', () => {
+  const config = [
+    '"secret_env": {"API": {"secret": "s1", "version": "1"}}',
+    '"encryption_spec": {"kms_key_name": "projects/p/locations/us-central1/keyRings/ekm/cryptoKeys/k"}',
+    'session_service = VertexAiSessionService(project="p", location="us-central1", agent_engine_id="1")',
+    'spec={"code_execution_environment": {}},',
+    '-Dotel.exporter.otlp.endpoint=https://telemetry.googleapis.com',
+    'eval_result = client.evals.evaluate(traces=traces)',
+    GATEWAY_FILE_OUT,
+  ].join('\n');
+  const result = parseConfig(config);
+  const foundParts = new Set(result.found.map((entry) => entry.part));
+  assert.ok(foundParts.has('auth'));
+  assert.ok(foundParts.has('identity'));
+  assert.ok(foundParts.has('telemetry'));
+  assert.ok(foundParts.has('governance'));
+  assert.ok(foundParts.has('gatewayOut'));
+  const findingIds = result.findings.map((f) => f.id);
+  for (const id of ['p-v3-cmek-fixed', 'p-v3-ekm-boundary', 'p-v3-memory-egress', 'p-v3-sandbox-egress', 'p-v3-otlp-capture']) {
+    assert.ok(findingIds.includes(id), `finding ${id} fired`);
+  }
+  const withAttachment = parseConfig('spec={"code_execution_environment": {}},\n"network_attachment": "na"');
+  assert.ok(!withAttachment.findings.some((f) => f.id === 'p-v3-sandbox-egress'));
+});
