@@ -86,7 +86,7 @@ export function createLead(actions) {
       const { now, diff } = model;
       const answerNow = headline(now);
       tweenNumber(recNum, answerNow.recommended, (n) => String(Math.round(n)));
-      setText(recRest, 'of 10 pillars · ');
+      setText(recRest, ' of 10 pillars · ');
       tweenNumber(defNum, answerNow.deferred, (n) => String(Math.round(n)));
       setText(defRest, ' deferred');
       head.setAttribute('aria-label', `${answerNow.label}. Click to open Blueprint.`);

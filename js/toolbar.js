@@ -1,8 +1,9 @@
 // @ts-check
 /**
  * The top bar: 5 Customer Archetype Quick-Starts, What-If menu, Pin Baseline, Commands,
- * Download menu (SVG / PNG 2x / Brief .md), Check Config, Present Mode, history, share, theme, About.
+ * Download menu (SVG / PNG 2x / Brief .md / draw.io), Check Config, Present Mode, history, share, theme, About.
  */
+import { BUILD } from './build-config.js';
 import { popover } from './controls.js';
 import { h, icon, setIcon, setText } from './dom.js';
 import { EXAMPLES, WHAT_IF_PRESETS, matchingExample } from './examples.js';
@@ -12,7 +13,8 @@ import { EXAMPLES, WHAT_IF_PRESETS, matchingExample } from './examples.js';
  * @typedef {import('./types.js').Model} Model
  * @typedef {import('./types.js').View} View
  * @typedef {(typeof EXAMPLES)[number]} Example
- * @typedef {{ openAbout: () => void, toggleTheme: () => void, applyExample: (example: Example) => void }} Extras
+ * @typedef {typeof BUILD} BuildConfig
+ * @typedef {{ openAbout: () => void, toggleTheme: () => void, applyExample: (example: Example) => void, downloadSvgLandscape?: () => void, downloadPngLandscape?: () => void, build?: BuildConfig }} Extras
  */
 
 /**
@@ -144,11 +146,12 @@ export function createToolbar(actions, extras = {}) {
     h('span', { text: 'Commands' }),
   );
 
+  const build = extras.build ?? BUILD;
+  const hasDendrite = Boolean(build?.dendrite?.appUrl);
+
   /** @type {{ close: () => void } | null} */
   let dlMenu = null;
-  const dlContent = h(
-    'div',
-    { class: 'download-menu' },
+  const dlItems = [
     h(
       'button',
       {
@@ -175,6 +178,40 @@ export function createToolbar(actions, extras = {}) {
       icon('image'),
       h('span', { class: 'menu-item-text' }, h('span', { text: 'Download PNG (2x)' }), h('span', { class: 'menu-item-note', text: 'High-resolution full-diagram raster' })),
     ),
+    ...(extras.downloadSvgLandscape
+      ? [
+          h(
+            'button',
+            {
+              type: 'button',
+              class: 'menu-item',
+              onclick: () => {
+                dlMenu?.close();
+                extras.downloadSvgLandscape?.();
+              },
+            },
+            icon('image'),
+            h('span', { class: 'menu-item-text' }, h('span', { text: 'SVG (landscape)' }), h('span', { class: 'menu-item-note', text: '16:9 widescreen vector diagram' })),
+          ),
+        ]
+      : []),
+    ...(extras.downloadPngLandscape
+      ? [
+          h(
+            'button',
+            {
+              type: 'button',
+              class: 'menu-item',
+              onclick: () => {
+                dlMenu?.close();
+                extras.downloadPngLandscape?.();
+              },
+            },
+            icon('image'),
+            h('span', { class: 'menu-item-text' }, h('span', { text: 'PNG (landscape, for slides)' }), h('span', { class: 'menu-item-note', text: '16:9 high-resolution raster for decks' })),
+          ),
+        ]
+      : []),
     h(
       'button',
       {
@@ -188,16 +225,75 @@ export function createToolbar(actions, extras = {}) {
       icon('doc'),
       h('span', { class: 'menu-item-text' }, h('span', { text: 'Architecture Brief (.md)' }), h('span', { class: 'menu-item-note', text: 'Full 10-pillar decision record and SLAs' })),
     ),
-  );
+    h(
+      'button',
+      {
+        type: 'button',
+        class: 'menu-item',
+        onclick: () => {
+          dlMenu?.close();
+          actions.downloadDrawio();
+        },
+      },
+      icon('route'),
+      h('span', { class: 'menu-item-text' }, h('span', { text: 'draw.io (.drawio)' }), h('span', { class: 'menu-item-note', text: 'Editable diagram XML for draw.io / diagrams.net' })),
+    ),
+    h(
+      'button',
+      {
+        type: 'button',
+        class: 'menu-item',
+        onclick: () => {
+          dlMenu?.close();
+          actions.openDrawio();
+        },
+      },
+      icon('open'),
+      h('span', { class: 'menu-item-text' }, h('span', { text: 'Open in draw.io' }), h('span', { class: 'menu-item-note', text: 'Opens diagrams.net in a new tab with this diagram' })),
+    ),
+  ];
+  if (hasDendrite) {
+    dlItems.push(
+      h(
+        'button',
+        {
+          type: 'button',
+          class: 'menu-item',
+          onclick: () => {
+            dlMenu?.close();
+            actions.downloadDendrite();
+          },
+        },
+        icon('code'),
+        h('span', { class: 'menu-item-text' }, h('span', { text: 'Dendrite (.dendrite)' }), h('span', { class: 'menu-item-note', text: 'Requires Dendrite Studio (internal Google tool)' })),
+      ),
+      h(
+        'button',
+        {
+          type: 'button',
+          class: 'menu-item',
+          onclick: () => {
+            dlMenu?.close();
+            actions.openDendrite();
+          },
+        },
+        icon('open'),
+        h('span', { class: 'menu-item-text' }, h('span', { text: 'Open in Dendrite' }), h('span', { class: 'menu-item-note', text: 'Opens Dendrite Studio in a new tab with this diagram' })),
+      ),
+    );
+  }
+  const dlContent = h('div', { class: 'download-menu' }, ...dlItems);
   const downloadBtn = h(
     'button',
     {
       type: 'button',
       class: 'btn-secondary bar-action-btn bar-download-btn',
-      'aria-label': 'Download SVG, PNG, or Brief',
+      'aria-label': 'Download architecture exports',
       'aria-haspopup': 'dialog',
       'aria-expanded': 'false',
-      title: 'Download full SVG, 2x PNG, or Architecture Brief (.md)',
+      title: hasDendrite
+        ? 'Download or open SVG, 2x PNG, Brief (.md), draw.io, or Dendrite'
+        : 'Download or open SVG, 2x PNG, Brief (.md), or draw.io',
       onclick: () => {
         if (downloadBtn.getAttribute('aria-expanded') === 'true') dlMenu?.close();
         else dlMenu = popover(downloadBtn, dlContent);
@@ -321,8 +417,22 @@ export function createToolbar(actions, extras = {}) {
   );
 
   // ----- theme, about -----
+  let themeSwitchTimer = 0;
+  const toggleThemeAtomic = () => {
+    const root = document.documentElement;
+    root.classList.add('is-theme-switching');
+    if (themeSwitchTimer) window.clearTimeout(themeSwitchTimer);
+    try {
+      extras.toggleTheme?.();
+    } finally {
+      themeSwitchTimer = window.setTimeout(() => {
+        root.classList.remove('is-theme-switching');
+        themeSwitchTimer = 0;
+      }, 350);
+    }
+  };
   const themeIcon = icon('dark');
-  const theme = h('button', { type: 'button', class: 'icon-button', onclick: () => extras.toggleTheme?.() }, themeIcon);
+  const theme = h('button', { type: 'button', class: 'icon-button', onclick: toggleThemeAtomic }, themeIcon);
   const about = h(
     'button',
     {

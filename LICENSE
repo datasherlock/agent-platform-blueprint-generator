@@ -19,3 +19,13 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+---
+
+Exclusion Notice (Trademarks & Google Cloud Icons):
+The MIT License above applies solely to the original code and documentation
+authored in this repository. Official Google Cloud architecture icons
+(js/icon-pack.js) and Google Cloud product names remain the property and
+trademarks of Google LLC, are included unmodified solely to label Google Cloud
+services in architecture diagrams, and are excluded from the MIT License grant
+(see NOTICE and docs/ICONS.md).

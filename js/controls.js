@@ -5,7 +5,7 @@
  */
 import { h, icon } from './dom.js';
 import { blankBadges } from './examples.js';
-import { HAVE_PARTS, coerce } from './fields.js';
+import { HAVE_PARTS, coerce, fieldFor } from './fields.js';
 import { PART_NAMES } from './names.js';
 
 /**
@@ -106,10 +106,15 @@ export function popover(anchor, content) {
   const place = () => {
     const box = anchor.getBoundingClientRect();
     const margin = 12;
-    const left = Math.max(margin, Math.min(box.left, window.innerWidth - panel.offsetWidth - margin));
+    const panelW = panel.offsetWidth;
+    const panelH = panel.offsetHeight;
+    const left = Math.max(margin, Math.min(box.left, window.innerWidth - panelW - margin));
     const below = box.bottom + 8;
-    const fitsBelow = below + panel.offsetHeight <= window.innerHeight - margin;
-    const top = fitsBelow ? below : Math.max(margin, Math.min(below, window.innerHeight - panel.offsetHeight - margin));
+    const above = box.top - 8 - panelH;
+    const fitsBelow = below + panelH <= window.innerHeight - margin;
+    const useAbove = !fitsBelow && box.top - margin > window.innerHeight - box.bottom;
+    const rawTop = useAbove ? above : below;
+    const top = Math.max(margin, Math.min(rawTop, window.innerHeight - panelH - margin));
     panel.style.left = `${Math.round(left)}px`;
     panel.style.top = `${Math.round(top)}px`;
   };
@@ -381,6 +386,103 @@ export function fieldView(field, actions) {
       } else {
         noteEl.hidden = true;
       }
+    },
+  };
+}
+
+/**
+ * Compact shared inline editors for `Project ID` and `Agent name` (`project`, `agent`),
+ * used directly in the diagram header bar, Commands header, and Setup tab header.
+ * Accepts empty string (`''`) as unset (`placeholder="your-project-id"` / `"your-agent-name"`),
+ * validates non-empty inputs using `coerce()`, and commits bursts via `mergeKey`.
+ * @param {Actions} actions
+ * @returns {View}
+ */
+export function inlineNameFields(actions) {
+  const projectField = fieldFor('project');
+  const agentField = fieldFor('agent');
+  const errorEl = h('span', { class: 'inline-meta-error', role: 'status', 'aria-live': 'polite', hidden: true });
+
+  /**
+   * @param {Field} field
+   * @param {string} placeholder
+   * @param {string} errorHint
+   */
+  const makeEntry = (field, placeholder, errorHint) => {
+    const inputId = uid(`inline-${field.key}`);
+    const input = /** @type {HTMLInputElement} */ (
+      h('input', {
+        type: 'text',
+        class: 'inline-meta-input',
+        id: inputId,
+        placeholder,
+        autocomplete: 'off',
+        spellcheck: 'false',
+        'aria-label': field.label,
+        'aria-invalid': 'false',
+        dataset: { inlineField: field.key },
+      })
+    );
+    let current = '';
+    const commitInput = () => {
+      const value = coerce(field, input.value);
+      const valid = value !== undefined;
+      input.setAttribute('aria-invalid', String(!valid));
+      if (valid) {
+        errorEl.hidden = true;
+        errorEl.textContent = '';
+        if (value !== current) {
+          current = String(value);
+          actions.change(/** @type {Partial<Inputs>} */ ({ [field.key]: value }), { mergeKey: field.key });
+        }
+      } else {
+        errorEl.textContent = `${field.label}: ${errorHint}`;
+        errorEl.hidden = false;
+      }
+    };
+    input.addEventListener('input', commitInput);
+    input.addEventListener('change', commitInput);
+    input.addEventListener('blur', () => {
+      input.value = current;
+      input.setAttribute('aria-invalid', 'false');
+      errorEl.hidden = true;
+      errorEl.textContent = '';
+    });
+    const wrap = h(
+      'label',
+      { class: 'inline-meta-field', for: inputId },
+      h('span', { class: 'inline-meta-label', text: field.label }),
+      input,
+    );
+    return {
+      wrap,
+      sync(/** @type {Inputs} */ inputs) {
+        current = String(inputs[field.key] ?? '');
+        if (typeof document === 'undefined' || document.activeElement !== input) {
+          input.value = current;
+          input.setAttribute('aria-invalid', 'false');
+        }
+      },
+    };
+  };
+
+  const projEntry = makeEntry(
+    projectField,
+    'your-project-id',
+    '6–30 lowercase letters, digits, or hyphens (start with a-z, end with a-z/0-9).',
+  );
+  const agentEntry = makeEntry(
+    agentField,
+    'your-agent-name',
+    '2–43 lowercase letters, digits, or hyphens (start with a-z, end with a-z/0-9).',
+  );
+
+  const el = h('div', { class: 'inline-meta-fields' }, projEntry.wrap, agentEntry.wrap, errorEl);
+  return {
+    el,
+    update(model) {
+      projEntry.sync(model.now.inputs);
+      agentEntry.sync(model.now.inputs);
     },
   };
 }

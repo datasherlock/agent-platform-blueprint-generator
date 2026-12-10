@@ -78,7 +78,7 @@ test('round trip: every v3 key opens the plan it was copied from', () => {
   }
 });
 
-test('round trip over all 39 fields and v3 combinations: hosts, regions, pillar overrides, Preview, frameworks', () => {
+test('round trip over all 42 fields and v3 combinations: hosts, regions, pillar overrides, Preview, frameworks', () => {
   let count = 0;
   for (const host of /** @type {const} */ (['runtime', 'cloudrun', 'gke', 'other'])) {
     for (const region of REGIONS) {
@@ -101,7 +101,8 @@ test('round trip over all 39 fields and v3 combinations: hosts, regions, pillar 
   assert.equal(count, 4 * 23 * 7 * 5 * 2 * 7);
 });
 
-test('round trip explicitly covers all v3-specific fields (modelMode, memoryMode, evalMode, encryption, dataResidency, sandbox, BYO stacks)', () => {
+test('round trip explicitly covers all v3-specific fields (modelMode, memoryMode, evalMode, authzModel, encryption, dataResidency, sandbox, BYO stacks)', () => {
+  assert.equal(encodeInputs(inputs({ authzModel: 'agent-rbac' })), '', 'default authzModel stays omitted from hash');
   const state = inputs({
     criticality: 'tier1',
     multiRegion: 'multi',
@@ -111,16 +112,19 @@ test('round trip explicitly covers all v3-specific fields (modelMode, memoryMode
     region: 'europe-west4',
     modelMode: 'gemini-pt',
     memoryMode: 'external-dr',
-    ragMode: 'vertex-ai-search',
+    ragMode: 'byo-vector-external',
     evalMode: 'online-offline',
+    evalStack: 'hybrid-eval',
     mcpServers: 4,
     otherAgents: 2,
     apis: 1,
+    toolAccess: 'apigee-proxy',
     googleData: false,
     sandbox: true,
     privateDest: true,
     creds: 'own',
     actions: 'write',
+    authzModel: 'user-obo',
     sensitivity: 'regulated',
     untrusted: true,
     vpcsc: true,
@@ -343,7 +347,7 @@ test('history: a pause, another field or no merge key starts a new step', () => 
 });
 
 test('history: a burst of typing that ends where it began leaves no step', () => {
-  const history = new History(inputs({}));
+  const history = new History(inputs({ agent: 'my-agent' }));
   history.push(inputs({ agent: 'my-agen' }), 'Agent name', 'agent', 100);
   history.push(inputs({ agent: 'my-agent' }), 'Agent name', 'agent', 200);
   assert.deepEqual(history.state, { canUndo: false, canRedo: false, undoLabel: '', redoLabel: '' });

@@ -1,6 +1,6 @@
-# Agent Control Plane Planner v3: GCP AI Agent Architecture Studio (Option A Workbench)
+# Gemini Agent Blueprints v3: Agent Reference Architecture Generator (Option A Workbench)
 
-Status: ACCEPTED for build (critic review resolved), grounded in `docs/FACTS.md` (1,870 facts including `## V2 Addendum` and `## V3 Addendum`, checked 2026-12-08).
+Status: ARCHIVAL v3.0 architecture design spec (accepted for initial v3 build; live v3.10 ships `42` input keys, `10` What-If presets, `33` `ComponentId`s, `32` conventions, `77` glossary terms, `97` check families, `41` setup steps, `103` templates, and `608` shipped facts from `1,932` rows in `docs/FACTS.md` — see `README.md` for current counts).
 
 Read `docs/REQUIREMENTS.md` for user personas and core principles (P1–P15). v3 keeps every engineering invariant from v1/v2 (static no-build ES modules, zero runtime dependencies, `// @ts-check` with `tsc --strict`, `node --test`, `tools/verify-sources.mjs`, `tools/check-copy.mjs`, zero em-dashes, light/dark WCAG AA themes, client-side SVG/2x PNG/Brief `.md`/Bash exports) while radically upgrading the UX and architectural coverage into a **3-Pane Enterprise GCP Architecture Workbench**.
 
@@ -12,7 +12,7 @@ Read `docs/REQUIREMENTS.md` for user personas and core principles (P1–P15). v3
 |---|---|
 | Inputs felt disconnected (7-blank mad-lib sentence + 23 hidden inputs inside a drawer). | **Left Requirements Workbench (`272px`)** with 5 always-visible requirement groups, inline `Recommended`/`Conflict` badges, and smart coupling with gentle flash + 1-click Undo. |
 | Forced `1080×620` SVG into a fixed non-scrolling `420px` box shrank card text and created letterboxing. | **Full-Height Pan & Zoom GCP Architecture Canvas (`flex: 1`)** with crisp fixed card typography, `+`/`-`/`Fit`/`100%` zoom, drag-pan, `Ctrl/Cmd+wheel` zoom, and **Present Mode** (collapses side rails for live customer demos). |
-| Clicking `Cloud Armor` did not highlight `Cloud Armor` (`nodeMap` overwrote `'resilience'` across multiple edge boxes), and conceptual boxes crammed multiple services together without an explicit SPIFFE vs. Auth Manager 3P auth path. | **Wider Decomposed Canvas (`32` distinct `ComponentId`s, `1600×860` single / `1880×1000` multi)**: `1` discrete service = `1` box (split `model-armor`/`semantic-gov`, `auth-manager`/`secret-manager`/`hashicorp-vault`, `sessions`/`memory-bank`, `cloud-trace-log`/`eval-engine`/`log-router-pubsub`/`external-siem`, `tools-mcp`/`dest:a2a`/`dest:api`), plus explicit `Agent Identity (SPIFFE)` <-> `Auth Manager` <-> `Agent Registry Binding` -> `Egress Gateway` -> `3P Service` auth chains! |
+| Clicking `Cloud Armor` did not highlight `Cloud Armor` (`nodeMap` overwrote `'resilience'` across multiple edge boxes), and conceptual boxes crammed multiple services together without an explicit SPIFFE vs. Auth Manager 3P auth path. | **Wider Decomposed Canvas (`33` distinct `ComponentId`s, dynamic SVG canvas)**: `1` discrete service = `1` box (split `model-armor`/`semantic-gov`, `auth-manager`/`secret-manager`/`hashicorp-vault`, `sessions`/`memory-bank`, `cloud-trace-log`/`eval-engine`/`log-router-pubsub`/`external-siem`, `tools-mcp`/`dest:a2a`/`dest:api`, plus `rag-grounding`), plus explicit `Agent Identity (SPIFFE)` <-> `Auth Manager` <-> `Agent Registry Binding` -> `Egress Gateway` -> `3P Service` auth chains! |
 | Missing enterprise blocks: Model Availability (Global vs Regional vs Provisioned Throughput vs Model Garden), Memory & State, Agent Evaluations, Cloud KMS/EKM, Secret Manager, and Customer BYO 3P stack (HashiCorp Vault, Okta/Entra ID, Datadog/Splunk SIEM). | **10 Prescriptive Pillars** covering all 8 v2 domains plus `Model Availability & Routing`, `Secrets, Vault & KMS`, `Memory & State`, and `Evaluations & Observability`, with explicit verified vs. customer-engineered guidance. |
 
 ---
@@ -32,7 +32,7 @@ Read `docs/REQUIREMENTS.md` for user personas and core principles (P1–P15). v3
 | 4. Security, KMS & Compl.| | -> DESTINATIONS & GLOBAL STATE/EVAL RAIL  | | Explain: clicked box    |
 | 5. Customer BYO / 3P     | | [Zoom: - | Fit | 100% | +]  [Follow flow]  | | #1/#2/#3 + Why/When/Not |
 +--------------------------+-----------------------------------------------+---------------------------+
-| FOOT (28px): Built by Jerome Rajan · Checked against Google Cloud docs on 2026-12-08 · Not affiliated |
+| FOOT (28px): Built by Jerome Rajan · LinkedIn · GitHub                                                |
 +------------------------------------------------------------------------------------------------------+
 ```
 
@@ -54,7 +54,7 @@ Replacing v2's 3 starter presets with 5 enterprise customer archetypes rendered 
 
 ## 3. Left Requirements Workbench Inputs (`js/fields.js`)
 
-Replaces `env` / mad-lib blanks with 5 clean groups (`27` input keys total, including 7 pillar overrides and `have`):
+Replaces `env` / mad-lib blanks with 5 clean groups (`40` input keys total: `32` requirement controls, `7` pillar overrides, and `have`):
 
 | Group | Key (Code) | Type & Default | Values / Options |
 |---|---|---|---|
@@ -114,7 +114,7 @@ Zero `"optional"` verdicts. Every pillar emits `verdict: 'recommended' | 'defer'
    - Every `model` option includes `selectPatch: { modelMode: ... }` so switching options in `Explain` directly updates `inputs.modelMode` (same interaction model as `deploy` and `resilience`).
    - `mod-regional-payg`: Gemini Regional Endpoint (`pay-as-you-go`, honors regional data residency `loc-residency`, `selectPatch: { modelMode: 'gemini-payg' }`).
    - `mod-provisioned-throughput`: Gemini Provisioned Throughput (`mod-pt-overview`, `mod-pt-when`, `mod-pt-multiregion` unified `us`/`eu` commitment; promoted `#1` when `modelMode === 'gemini-pt'` or suggested `#2` for Tier 1 predictability; `selectPatch: { modelMode: 'gemini-pt' }`).
-   - `mod-global-endpoint`: Gemini Global Endpoint (`mod-global-availability`, `mod-global-no-residency`: higher availability/fewer 429s, NO residency; marked `available: false` when `dataResidency` or `vpcsc` conflicts; `selectPatch: { modelMode: 'gemini-global' }`).
+   - `mod-global-endpoint`: Gemini Global Endpoint (`mod-global-availability`, `mod-global-no-residency`: higher availability/fewer 429s, NO residency; marked `available: false` when `dataResidency` or `vpcsc` conflicts; `selectPatch: { modelMode: 'gemini-global' }`). `buildModel()` intentionally retains unavailable `mod-global-endpoint` as `#1` when selected so `model-global-residency-conflict` (`error`) and its 1-click fix (`Switch to Gemini Regional endpoint`) remain explicit rather than silently downgrading.
    - `mod-garden-3p`: Model Garden Partner MaaS, e.g. Anthropic Claude (`mod-garden-overview`, `mod-garden-org-policy`, `mod-claude-maas`, `mod-claude-entitlement`; `selectPatch: { modelMode: 'model-garden-3p' }`).
    - `mod-external-llm`: External LLM API (`gw-llm-access`, `arm-egress-llm-openai` OpenAI-format screening, `alt-gw-apigee-when` cross-provider routing; `selectPatch: { modelMode: 'external-llm' }`).
 3. **`identity` (Identity & IdP — expanded for Okta / Entra WIF)**:
@@ -203,7 +203,7 @@ Every rendered GCP/3P box has its own unique `ComponentId` (`data-component`) AN
   4. **`SECURITY, GOVERNANCE & ENCRYPTION`** (spanning horizontal plane beneath workloads holding `IAM Unified Access Policy (UAP)`, `Agent Registry`, and `Cloud KMS / Cloud EKM` when `encryption !== 'google-managed'`).
   5. **`OBSERVABILITY, AUDIT & EVALUATION`** (full-width bottom foundation plane holding `Cloud Trace & Cloud Audit Logs` + `Vertex AI Agent Evaluation` when `evalMode !== 'manual'`, with one clean `Log Sink → HEC` wire out to `Log Router → Pub/Sub` and `External SIEM (Datadog / Splunk)` in Zone 3 when `byo-siem` is active).
 - **Wider zero-clipping geometry & wire spacing (`js/stage.js`)**:
-  - **Single-region Desktop**: `viewBox="0 0 1600 860"` (`export` trims live footer -> `1600×810`, `2x PNG` = `3200×1620`); **Multi-region Desktop**: `viewBox="0 0 1880 1000"` (`export` trims live footer -> `1880×950`, `2x PNG` = `3760×1900`).
+  - **Dynamic Desktop & Adaptive Mobile Geometry**: Desktop `viewBox` sizes dynamically to the active topology (from `1256×582` on Fast Prototype up to `1700×1184` on Tier-1 multi-region, `2x PNG` trims live footer chrome), while compact mobile/tablet renders `616px` 2-column at `>= 540px` canvas width and `336px` 1-column on phones.
   - **Typography & wire-badge clearance**: Offset step badges by `±24px` from wire pill midpoints (zero `D[1]ect` or `In[3]ss` collisions), use `"SPIFFE JWT"` with full card clearance, tighten GKE SLA subtitle (`"99.95% GKE SLA · 99.99% Multi-Cluster GW"`), use `→` in `Log Router → Pub/Sub`, and ensure zero text clipping/ellipsizing under PNG fallback fonts (`DejaVu Sans` / `Liberation Sans`).
   - **Controls**: Floating bottom-left zoom bar (`-`, `Fit`, `100%`, `+`), click-drag canvas panning, `Ctrl/Cmd + wheel` zoom, and **Present Mode** (`Esc` exits; no duplicate exit chip overlapping headers).
 - **Zero Ghost / Bypassed / Redundant Boxes Anywhere on Canvas**:

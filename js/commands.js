@@ -1,5 +1,6 @@
 // @ts-check
 /** The dialog that hands the plan over as things to copy: a setup script, the deploy snippet and a checklist. */
+import { inlineNameFields } from './controls.js';
 import { h, icon } from './dom.js';
 import { buildExports } from './export.js';
 import { dialogFrame } from './glossary-view.js';
@@ -53,8 +54,9 @@ export function createCommands(dialogEl, actions) {
   let shownChecks = '';
   let shownTabs = '';
 
+  const nameFields = inlineNameFields(actions);
   const hostNote = h('p', { class: 'commands-host-note', hidden: true });
-  const checks = h('ul', { class: 'findings commands-checks', 'aria-label': 'Problems and warnings for this plan' });
+  const checks = h('ul', { class: 'findings commands-checks', tabindex: '0', 'aria-label': 'Problems and warnings for this plan' });
   const checksSummaryText = h('span', { class: 'commands-checks-text' });
   const checksAction = h('span', { class: 'commands-checks-action', text: 'Show' });
   const checksWrap = h(
@@ -101,6 +103,7 @@ export function createCommands(dialogEl, actions) {
       title: 'Get the commands',
       note: 'Everything the plan decided, in the order it has to be set up.',
     },
+    nameFields.el,
     hostNote,
     checksWrap,
     h('div', { class: 'commands-bar' }, tabs, skip, copy),
@@ -113,6 +116,7 @@ export function createCommands(dialogEl, actions) {
   const render = () => {
     if (!model) return;
     const { now, ui } = model;
+    nameFields.update(model);
     exports = buildExports(now, { skipDone: ui.skipDone, url: shareUrl() });
 
     const host = now.inputs.host;

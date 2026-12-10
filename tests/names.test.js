@@ -34,6 +34,9 @@ const TABLES = [
   ['SECRETS_STACK_NAMES', union('SecretsStack'), names.SECRETS_STACK_NAMES],
   ['IDP_STACK_NAMES', union('IdpStack'), names.IDP_STACK_NAMES],
   ['SIEM_STACK_NAMES', union('SiemStack'), names.SIEM_STACK_NAMES],
+  ['EVAL_STACK_NAMES', union('EvalStack'), names.EVAL_STACK_NAMES],
+  ['AUTHZ_MODEL_NAMES', union('AuthzModel'), names.AUTHZ_MODEL_NAMES],
+  ['TOOL_ACCESS_NAMES', union('ToolAccess'), names.TOOL_ACCESS_NAMES],
   ['VERDICT_WORDS', union('PillarVerdict'), names.VERDICT_WORDS],
   ['PILLAR_OVERRIDE_NAMES', union('PillarOverride'), names.PILLAR_OVERRIDE_NAMES],
   ['PART_NAMES', union('PartId'), names.PART_NAMES],
@@ -61,7 +64,7 @@ for (const [name, ids, table] of TABLES) {
 }
 
 test('v3 pillar names, frameworks, and hosts match SPEC-v3', () => {
-  assert.equal(names.APP_NAME, 'Agent Control Plane Planner');
+  assert.equal(names.APP_NAME, 'Gemini Agent Blueprints');
   assert.deepEqual(PILLAR_IDS, ['deploy', 'model', 'identity', 'secrets', 'gateway', 'guardrails', 'memory', 'tools', 'eval', 'resilience']);
   assert.equal(names.FRAMEWORK_NAMES.crewai, 'CrewAI');
   assert.equal(names.FRAMEWORK_NAMES.custom, 'custom code');
@@ -99,11 +102,12 @@ test('COMPONENT_IDS, COMPONENT_INFO, pillarOfComponent, and nodesOf agree', () =
   }
 });
 
-test('thirty-nine v3 fields: thirty-one ordinary inputs, seven pillar overrides, have; codes are unique', () => {
-  assert.equal(FIELDS.length, 39);
+test('forty-two v3 fields: thirty-four ordinary inputs, seven pillar overrides, have; codes are unique', () => {
+  assert.equal(FIELDS.length, 42);
   assert.equal(FIELDS.filter((field) => field.key.startsWith('ov_')).length, 7);
   assert.deepEqual(FIELDS.map((field) => field.key), Object.keys(DEFAULT_INPUTS));
-  assert.equal(new Set(FIELDS.map((field) => field.code)).size, 39);
+  assert.equal(new Set(FIELDS.map((field) => field.code)).size, 42);
+  assert.equal(fieldFor('toolAccess').code, 'ta');
   assert.equal(fieldFor('criticality').code, 'ct');
   assert.equal(fieldFor('modelMode').code, 'mm');
   assert.equal(fieldFor('memoryMode').code, 'mem');
@@ -113,6 +117,8 @@ test('thirty-nine v3 fields: thirty-one ordinary inputs, seven pillar overrides,
   assert.equal(fieldFor('secretsStack').code, 'sec');
   assert.equal(fieldFor('idpStack').code, 'idp');
   assert.equal(fieldFor('siemStack').code, 'siem');
+  assert.equal(fieldFor('evalStack').code, 'evs');
+  assert.equal(fieldFor('authzModel').code, 'az');
   assert.equal(fieldFor('have').code, 'hv');
   for (const field of FIELDS) for (const id of field.sources) assert.ok(SOURCES[id], `${field.key}: ${id}`);
   assert.deepEqual(OVERRIDE_PILLARS, ['identity', 'secrets', 'gateway', 'guardrails', 'memory', 'tools', 'eval']);
@@ -123,16 +129,17 @@ test('thirty-nine v3 fields: thirty-one ordinary inputs, seven pillar overrides,
   assert.deepEqual(HAVE_PARTS, ['gatewayIn', 'gatewayOut', 'armor', 'governance']);
 });
 
-test('groups cover every field once in order', () => {
+test('groups cover every non-meta field once in order; project and agent live in meta', () => {
   assert.deepEqual(GROUPS.map((group) => group.label), [
     '1. Workload & Criticality',
     '2. Stack & Model',
     '3. Memory, RAG, Tools & Evals',
     '4. Security, KMS & Compliance',
-    '5. Customer BYO / 3P & Names',
+    '5. Customer BYO / 3P Stack',
     'Pillar overrides',
   ]);
-  assert.deepEqual(GROUPS.flatMap((group) => group.keys), FIELDS.map((field) => field.key));
+  assert.deepEqual(GROUPS.flatMap((group) => group.keys), FIELDS.filter((field) => field.group !== 'meta').map((field) => field.key));
+  assert.deepEqual(FIELDS.filter((field) => field.group === 'meta').map((field) => field.key), ['project', 'agent']);
   assert.equal(GROUPS[GROUPS.length - 1]?.collapsed, true);
 });
 
@@ -143,11 +150,17 @@ test('defaults and sanitize/coerce work for v3 inputs', () => {
   assert.equal(DEFAULT_INPUTS.memoryMode, 'sessions');
   assert.equal(DEFAULT_INPUTS.evalMode, 'offline');
   assert.equal(DEFAULT_INPUTS.encryption, 'google-managed');
+  assert.equal(DEFAULT_INPUTS.project, '');
+  assert.equal(DEFAULT_INPUTS.agent, '');
   assert.ok(REGIONS.includes(DEFAULT_INPUTS.region));
   for (const field of FIELDS) {
     if (field.type === 'choice') assert.ok(field.choices?.some((choice) => choice.value === DEFAULT_INPUTS[field.key]), field.key);
     assert.ok(displayValue(field, DEFAULT_INPUTS).length > 0, field.key);
   }
+  assert.equal(coerce(fieldFor('project'), ''), '');
+  assert.equal(coerce(fieldFor('agent'), ''), '');
+  assert.equal(coerce(fieldFor('project'), 'BAD'), undefined);
+  assert.equal(coerce(fieldFor('agent'), 'a'.repeat(50)), undefined);
   const out = sanitize({
     criticality: 'tier1',
     modelMode: 'gemini-pt',

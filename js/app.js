@@ -3,7 +3,9 @@
  * Wires Option A 3-Pane Workbench state, smart coupling with userTouched tracking,
  * baseline/What-If comparison, client-side exports, pan/zoom & Present Mode, and views together.
  */
+import { BUILD } from './build-config.js';
 import { downloadBrief, downloadPng, downloadSvg } from './diagram-export.js';
+import { dendriteOpenUrl, downloadDendrite, downloadDrawio, drawioOpenUrl, toDendrite } from './diagram-interop.js';
 import { h, readStored, reducedMotion, writeStored } from './dom.js';
 import { coupledDefaults, exampleInputs } from './examples.js';
 import { buildExports } from './export.js';
@@ -12,8 +14,7 @@ import { clearFlash } from './flash.js';
 import { TERMS } from './glossary.js';
 import { createLead } from './lead.js';
 import { diffEvaluations, evaluate } from './model.js';
-import { APP_NAME, PART_NAMES, PILLAR_IDS, PILLAR_NAMES, STATUS_WORDS, nodesOf } from './names.js';
-import { CHECKED_ON } from './sources.js';
+import { APP_NAME, PART_NAMES, PILLAR_IDS, PILLAR_NAMES, STATUS_WORDS, nodesOf, pillarOfComponent } from './names.js';
 import { createStage } from './stage.js';
 import { History, changedKeys, decodeInputs, encodeInputs, sameInputs } from './store.js';
 import { headline, pageTitle, planSummary } from './summary.js';
@@ -21,6 +22,7 @@ import { createToolbar } from './toolbar.js';
 
 /**
  * @typedef {import('./types.js').Actions} Actions
+ * @typedef {import('./types.js').AppliedFix} AppliedFix
  * @typedef {import('./types.js').ComponentId} ComponentId
  * @typedef {import('./types.js').Evaluation} Evaluation
  * @typedef {import('./types.js').InputKey} InputKey
@@ -31,7 +33,16 @@ import { createToolbar } from './toolbar.js';
  * @typedef {import('./types.js').Ui} Ui
  */
 
-const STORE = { theme: 'acp-planner.theme' };
+const STORE = { theme: 'gemini-blueprints.theme', legacyTheme: 'acp-planner.theme' };
+
+// Migrate legacy saved theme key once without losing existing user preference.
+{
+  const savedLegacy = readStored(STORE.legacyTheme);
+  if (!readStored(STORE.theme) && (savedLegacy === 'light' || savedLegacy === 'dark')) {
+    writeStored(STORE.theme, savedLegacy);
+  }
+  if (savedLegacy !== null) writeStored(STORE.legacyTheme, null);
+}
 
 /**
  * @param {string} id
@@ -91,7 +102,29 @@ let ui = {
   skipDone: true,
   exportId: 'script',
   zoom: 1,
+  appliedFixes: [],
 };
+/** @type {WeakMap<Inputs, AppliedFix[]>} */
+const fixesAtState = new WeakMap();
+fixesAtState.set(timeline.current, ui.appliedFixes);
+let nextFixId = 0;
+
+/** @param {unknown} value */
+function valueText(value) {
+  if (Array.isArray(value)) return value.join('.');
+  if (typeof value === 'boolean') return value ? '1' : '0';
+  return String(value ?? '');
+}
+
+/**
+ * @param {AppliedFix} fix
+ * @param {Inputs} current
+ * @returns {InputKey[]}
+ */
+function divergedFields(fix, current) {
+  return fix.affectedFields.filter((key) => valueText(current[key]) !== valueText(fix.after[key]));
+}
+
 /** @type {Evaluation | null} */
 let shown = null;
 
@@ -99,6 +132,10 @@ let shown = null;
 function buildModel() {
   const now = evaluate(timeline.current);
   const diff = baseline ? diffEvaluations(baseline, now) : null;
+  const appliedFixes = ui.appliedFixes.map((fix) => {
+    const conflictFields = divergedFields(fix, now.inputs);
+    return conflictFields.length ? { ...fix, conflictFields } : { ...fix, conflictFields: undefined };
+  });
   return {
     now,
     baseline,
@@ -107,7 +144,7 @@ function buildModel() {
     isDefault: sameInputs(timeline.current, DEFAULT_INPUTS),
     userTouched,
     lastCoupled,
-    ui,
+    ui: { ...ui, appliedFixes },
   };
 }
 
@@ -259,19 +296,94 @@ const actions = {
       }
     }
 
+    const keys = changedKeys(before, after);
+    /** @type {AppliedFix | null} */
+    let appliedEntry = null;
+    if (options.appliedFrom && keys.length > 0) {
+      const sourceCheck = (shown ?? evaluate(before)).checks.find((c) => c.id === options.appliedFrom?.checkId);
+      const inferredNode = sourceCheck?.part ? nodesOf(sourceCheck.part)[0] : undefined;
+      const pillar = sourceCheck?.pillar ?? (inferredNode ? pillarOfComponent(inferredNode, before) : undefined);
+      /** @type {Partial<Inputs>} */
+      const beforeSnap = {};
+      /** @type {Partial<Inputs>} */
+      const afterSnap = {};
+      for (const k of keys) {
+        /** @type {any} */ (beforeSnap)[k] = before[k];
+        /** @type {any} */ (afterSnap)[k] = after[k];
+      }
+      const summary = keys
+        .map((k) => {
+          const field = fieldFor(k);
+          return `${field.label}: ${displayValue(field, before)} → ${displayValue(field, after)}`;
+        })
+        .join('; ');
+      appliedEntry = {
+        id: `fix-${++nextFixId}`,
+        checkId: options.appliedFrom.checkId,
+        checkTitle: options.appliedFrom.checkTitle,
+        fixLabel: options.label ?? describeChange(patch, before, after),
+        summary,
+        ...(pillar ? { pillar } : {}),
+        affectedFields: keys,
+        before: beforeSnap,
+        after: afterSnap,
+      };
+      ui = {
+        ...ui,
+        appliedFixes: [appliedEntry, ...ui.appliedFixes.filter((item) => item.checkId !== appliedEntry?.checkId)],
+      };
+    }
+
     timeline.push(after, options.label ?? describeChange(patch, before, after), options.mergeKey ?? '');
+    fixesAtState.set(timeline.current, ui.appliedFixes);
     render();
-    if (options.flash || lastCoupled.length > 0) {
-      const keys = changedKeys(before, after);
+    if (options.flash || Boolean(appliedEntry) || lastCoupled.length > 0) {
       lead.flash(keys);
       form?.flash?.(keys);
     }
-    if (coupledReason) toast(coupledReason, { label: 'Undo', run: actions.undo });
+    if (appliedEntry) {
+      toast(`Applied: ${appliedEntry.summary}`, { label: 'Revert', run: () => actions.revertFix(/** @type {AppliedFix} */ (appliedEntry).id) });
+    } else if (coupledReason) {
+      toast(coupledReason, { label: 'Undo', run: actions.undo });
+    }
+  },
+  revertFix(id, force = false) {
+    const fix = ui.appliedFixes.find((item) => item.id === id);
+    if (!fix) return;
+    const before = timeline.current;
+    const diverged = divergedFields(fix, before);
+    if (diverged.length > 0 && !force) {
+      toast(`Cannot cleanly revert: ${diverged.map((k) => fieldFor(k).label).join(', ')} changed after this fix. Use Undo or Dismiss.`);
+      render();
+      return;
+    }
+    const after = sanitize({ ...before, ...fix.before });
+    const nextFixes = ui.appliedFixes.filter((item) => item.id !== id);
+    const keys = changedKeys(before, after);
+    lastCoupled = [];
+    ui = { ...ui, appliedFixes: nextFixes };
+    if (!sameInputs(before, after)) {
+      timeline.push(after, `Revert: ${fix.fixLabel}`);
+      fixesAtState.set(timeline.current, ui.appliedFixes);
+    }
+    render();
+    if (keys.length > 0) {
+      lead.flash(keys);
+      form?.flash?.(keys);
+    }
+    toast(`Reverted: ${fix.summary}`);
+  },
+  dismissFix(id) {
+    if (!ui.appliedFixes.some((item) => item.id === id)) return;
+    ui = { ...ui, appliedFixes: ui.appliedFixes.filter((item) => item.id !== id) };
+    fixesAtState.set(timeline.current, ui.appliedFixes);
+    render();
   },
   undo() {
     lastCoupled = [];
     const label = timeline.state.undoLabel;
     if (timeline.undo() === null) return;
+    ui = { ...ui, appliedFixes: fixesAtState.get(timeline.current) ?? [] };
     render();
     toast(`Undid: ${label}`, { label: 'Redo', run: actions.redo });
   },
@@ -279,15 +391,18 @@ const actions = {
     lastCoupled = [];
     const label = timeline.state.redoLabel;
     if (timeline.redo() === null) return;
+    ui = { ...ui, appliedFixes: fixesAtState.get(timeline.current) ?? [] };
     render();
     toast(`Redid: ${label}`, { label: 'Undo', run: actions.undo });
   },
   reset() {
     userTouched.clear();
     lastCoupled = [];
-    if (sameInputs(timeline.current, DEFAULT_INPUTS) && !baseline) return;
+    if (sameInputs(timeline.current, DEFAULT_INPUTS) && !baseline && ui.appliedFixes.length === 0) return;
     baseline = null;
+    ui = { ...ui, appliedFixes: [] };
     timeline.push(sanitize({}), 'Reset to starting values');
+    fixesAtState.set(timeline.current, ui.appliedFixes);
     render();
     toast('Everything is back to the starting values.', { label: 'Undo', run: actions.undo });
   },
@@ -300,6 +415,16 @@ const actions = {
       ? { ...ui, selected: node, tab: 'explain', pane: 'details', rightOpen: true }
       : { ...ui, selected: null, tab: ui.tab === 'explain' ? 'blueprint' : ui.tab };
     render();
+    if (node && ui.leftOpen && typeof window !== 'undefined' && window.innerWidth > 1023) {
+      const compKeys = /** @type {Record<string, InputKey[]> | undefined} */ (inspectorModule?.NODE_INPUTS)?.[node];
+      const pillarKeys = PILLAR_IDS.includes(/** @type {any} */ (node))
+        ? shown?.pillars[/** @type {import('./types.js').PillarId} */ (node)]?.decidedBy
+        : shown?.pillars[pillarOfComponent(/** @type {ComponentId} */ (node), timeline.current)]?.decidedBy;
+      const primary = (compKeys ?? pillarKeys ?? []).filter((k) => k !== 'have' && !k.startsWith('ov_'))[0];
+      if (primary) {
+        /** @type {any} */ (form)?.reveal?.(undefined, [primary], { focus: false });
+      }
+    }
   },
   highlight(node) {
     stage.highlight(node);
@@ -391,8 +516,9 @@ const actions = {
     const target = baseline.inputs;
     baseline = null;
     lastCoupled = [];
+    ui = { ...ui, tab: 'blueprint', appliedFixes: [] };
     timeline.push(target, 'Restore baseline');
-    ui = { ...ui, tab: 'blueprint' };
+    fixesAtState.set(timeline.current, ui.appliedFixes);
     render();
     toast('Restored Baseline.', { label: 'Undo', run: actions.undo });
   },
@@ -403,6 +529,7 @@ const actions = {
     lastCoupled = [];
     if (!sameInputs(before, after)) {
       timeline.push(after, `What-If: ${label}`);
+      fixesAtState.set(timeline.current, ui.appliedFixes);
     }
     ui = { ...ui, tab: 'compare', pane: 'details', rightOpen: true };
     render();
@@ -416,11 +543,11 @@ const actions = {
     }
   },
   downloadSvg() {
-    downloadSvg(stage.svgEl());
+    downloadSvg(stage.svgEl(), 'gemini-agent-blueprints-architecture.svg');
     toast('Downloaded Reference Architecture SVG.');
   },
   downloadPng() {
-    downloadPng(stage.svgEl()).then(
+    downloadPng(stage.svgEl(), 'gemini-agent-blueprints-architecture.png').then(
       () => toast('Downloaded 2x Reference Architecture PNG.'),
       (err) => {
         console.error(err);
@@ -436,10 +563,73 @@ const actions = {
       toast('Architecture Brief is not available.');
       return;
     }
-    downloadBrief(brief.code);
+    downloadBrief(brief.code, 'gemini-agent-blueprints-brief.md');
     toast('Downloaded Architecture Brief (.md).');
   },
+  downloadDrawio() {
+    try {
+      downloadDrawio(stage, 'gemini-agent-blueprints-architecture.drawio');
+      toast('Downloaded editable draw.io diagram (.drawio).');
+    } catch (err) {
+      console.error(err);
+      toast('Switch to desktop diagram view to export draw.io.');
+    }
+  },
+  openDrawio() {
+    void (async () => {
+      try {
+        const url = await drawioOpenUrl(stage);
+        if (!url) {
+          downloadDrawio(stage, 'gemini-agent-blueprints-architecture.drawio');
+          toast('Diagram link exceeded safe URL size (or CompressionStream unavailable); downloaded .drawio instead.');
+          return;
+        }
+        openExternalTab(url);
+        toast('Opened diagram in draw.io.');
+      } catch (err) {
+        console.error(err);
+        toast('Switch to desktop diagram view to open draw.io.');
+      }
+    })();
+  },
+  downloadDendrite() {
+    if (!BUILD.dendrite?.appUrl) return;
+    try {
+      downloadDendrite(stage, 'gemini-agent-blueprints-architecture.dendrite');
+      toast('Downloaded Dendrite diagram (.dendrite · open in Dendrite Studio).');
+    } catch (err) {
+      console.error(err);
+      toast('Switch to desktop diagram view to export Dendrite.');
+    }
+  },
+  openDendrite() {
+    const appUrl = BUILD.dendrite?.appUrl;
+    if (!appUrl) return;
+    void (async () => {
+      try {
+        const url = await dendriteOpenUrl(stage, appUrl);
+        if (!url) {
+          actions.copy(toDendrite(stage), 'Dendrite code copied. Paste it into the editor.');
+          openExternalTab(appUrl);
+          return;
+        }
+        openExternalTab(url);
+        toast('Opened diagram in Dendrite.');
+      } catch (err) {
+        console.error(err);
+        toast('Switch to desktop diagram view to open Dendrite.');
+      }
+    })();
+  },
 };
+
+/** @param {string} url */
+function openExternalTab(url) {
+  const link = h('a', { href: url, target: '_blank', rel: 'noopener' });
+  document.body.append(link);
+  link.click();
+  link.remove();
+}
 
 // ---------- views ----------
 
@@ -448,15 +638,36 @@ const about = /** @type {HTMLDialogElement} */ (byId('about'));
 const lead = createLead(actions);
 const stage = createStage(actions);
 const toolbar = createToolbar(actions, {
+  downloadSvgLandscape: () => {
+    downloadSvg(stage.landscapeSvgEl(), 'gemini-agent-blueprints-architecture-landscape.svg');
+    toast('Downloaded Landscape Reference Architecture SVG.');
+  },
+  downloadPngLandscape: () => {
+    downloadPng(stage.landscapeSvgEl(), 'gemini-agent-blueprints-architecture-landscape.png').then(
+      () => toast('Downloaded 2x Landscape PNG (for slides).'),
+      (err) => {
+        console.error(err);
+        toast('Could not encode Landscape PNG here. Try SVG (landscape).');
+      },
+    );
+  },
   openAbout: () => about.showModal(),
   toggleTheme: () => {
     const next = root.dataset.theme === 'dark' ? 'light' : 'dark';
     const swap = () => {
+      root.classList.add('is-theme-switching');
       root.dataset.theme = next;
       toolbar.syncTheme(next === 'dark');
+      requestAnimationFrame(() => requestAnimationFrame(() => root.classList.remove('is-theme-switching')));
     };
-    if (!reducedMotion() && document.startViewTransition) document.startViewTransition(swap);
-    else swap();
+    if (!reducedMotion() && document.startViewTransition) {
+      const vt = document.startViewTransition(swap);
+      vt.ready?.catch(() => {});
+      vt.finished?.catch(() => {});
+      vt.updateCallbackDone?.catch(() => {});
+    } else {
+      swap();
+    }
     writeStored(STORE.theme, next);
   },
   applyExample: (example) => {
@@ -467,7 +678,9 @@ const toolbar = createToolbar(actions, {
       toast(`Already matches ${example.name}.`);
       return;
     }
+    ui = { ...ui, appliedFixes: [] };
     timeline.push(next, `Archetype: ${example.name}`);
+    fixesAtState.set(timeline.current, ui.appliedFixes);
     render();
     const keys = changedKeys(before, next);
     form?.flash?.(keys);
@@ -547,6 +760,7 @@ function render() {
     }
     document.title = pageTitle(model.now);
     failure.hidden = true;
+    /** @type {{ __acpBooted?: boolean }} */ (window).__acpBooted = true;
     if (shown && shown.inputs !== model.now.inputs) announce(shown, model.now);
     shown = model.now;
   } catch (error) {
@@ -560,8 +774,9 @@ byId('failure-reset').addEventListener('click', () => {
   userTouched.clear();
   lastCoupled = [];
   baseline = null;
+  ui = { ...ui, selected: null, tab: 'blueprint', hop: null, present: false, appliedFixes: [] };
   timeline.push(sanitize({}), 'Reset after an error');
-  ui = { ...ui, selected: null, tab: 'blueprint', hop: null, present: false };
+  fixesAtState.set(timeline.current, ui.appliedFixes);
   render();
 });
 
@@ -607,7 +822,9 @@ window.addEventListener('hashchange', () => {
   const shared = decodeInputs(window.location.hash.slice(1));
   if (sameInputs(shared, timeline.current)) return;
   lastCoupled = [];
+  ui = { ...ui, appliedFixes: [] };
   timeline.push(shared, 'Opened a shared link');
+  fixesAtState.set(timeline.current, ui.appliedFixes);
   render();
 });
 
@@ -615,15 +832,57 @@ document.addEventListener('click', (event) => {
   const term = event.target instanceof Element ? event.target.closest('[data-term]') : null;
   if (term instanceof HTMLElement && term.dataset.term) actions.openTerm(term.dataset.term);
 });
-byId('about-terms').replaceChildren(
-  ...TERMS.map((term) => h('button', { type: 'button', class: 'chip', dataset: { term: term.id }, text: term.term })),
+const aboutTermsRoot = byId('about-terms');
+let aboutTermsOpen = false;
+const aboutTermFilter = /** @type {HTMLInputElement} */ (
+  h('input', {
+    type: 'search',
+    class: 'about-terms-search',
+    placeholder: `Find a term (${TERMS.length})`,
+    'aria-label': `Find a glossary term across ${TERMS.length} terms`,
+    autocomplete: 'off',
+    spellcheck: 'false',
+  })
 );
+const aboutTermChips = TERMS.map((term) => h('button', { type: 'button', class: 'chip', dataset: { term: term.id }, text: term.term }));
+const aboutTermGrid = h('div', { class: 'about-terms-grid', hidden: true }, ...aboutTermChips);
+const aboutTermToggle = /** @type {HTMLButtonElement} */ (
+  h('button', {
+    type: 'button',
+    class: 'link-button about-terms-toggle',
+    'aria-expanded': 'false',
+    text: `Show all ${TERMS.length} terms`,
+    onclick: () => {
+      aboutTermsOpen = !aboutTermsOpen;
+      syncAboutTerms();
+    },
+  })
+);
+const aboutTermEmpty = h('p', { class: 'empty about-terms-empty', text: 'No terms match that search.', hidden: true });
+function syncAboutTerms() {
+  const q = aboutTermFilter.value.trim().toLowerCase();
+  let visible = 0;
+  for (let i = 0; i < TERMS.length; i++) {
+    const term = TERMS[i];
+    const chip = aboutTermChips[i];
+    if (!term || !chip) continue;
+    const match = !q || term.term.toLowerCase().includes(q) || term.plain.toLowerCase().includes(q);
+    chip.hidden = !match;
+    if (match) visible++;
+  }
+  const showGrid = Boolean(q) || aboutTermsOpen;
+  aboutTermGrid.hidden = !showGrid;
+  aboutTermEmpty.hidden = !q || visible > 0;
+  aboutTermToggle.hidden = Boolean(q);
+  aboutTermToggle.setAttribute('aria-expanded', String(aboutTermsOpen));
+  aboutTermToggle.textContent = aboutTermsOpen ? 'Hide terms' : `Show all ${TERMS.length} terms`;
+}
+aboutTermFilter.addEventListener('input', syncAboutTerms);
+aboutTermsRoot.replaceChildren(h('div', { class: 'about-terms-bar' }, aboutTermFilter, aboutTermToggle), aboutTermGrid, aboutTermEmpty);
 about.addEventListener('click', (event) => {
   const target = /** @type {HTMLElement} */ (event.target);
   if (target === about || target.closest('[data-close]')) about.close();
 });
-
-for (const slot of Array.from(document.querySelectorAll('[data-checked-on]'))) slot.textContent = CHECKED_ON;
 
 toolbar.syncTheme(root.dataset.theme === 'dark');
 render();

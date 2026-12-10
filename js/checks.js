@@ -3,7 +3,7 @@
  * Checks on a v3 plan (SPEC-v3 section 6 + applicable v1/v2 platform checks).
  * Every check carries its sources; where a fix exists, the first fix removes that exact check (A15).
  */
-import { pillarOverrideKey } from './fields.js';
+import { PILLAR_IDS, pillarOverrideKey } from './fields.js';
 import { PART_IN_SENTENCE, PART_NAMES, PRODUCT, STAGE_WORDS, capitalize, count, hostShort, nodesOf, pillarOfComponent } from './names.js';
 import { REGION_LISTS, availability, fallbackRegion, requirements } from './engine.js';
 
@@ -24,6 +24,12 @@ export const CHECK_IDS = Object.freeze([
   'cmek-multiregion-conflict',
   'model-global-residency-conflict',
   'ekm-partner-constraint',
+  'residency-blocks-global-services',
+  'cmek-regional-keyring-required',
+  'bigquery-multiregion-not-dr',
+  'registry-location-boundary',
+  'armor-multiregion-tradeoff',
+  'ge-app-region-compatibility',
   'missing-dependency',
   'dependency-blocked',
   'ge-needs-runtime',
@@ -32,12 +38,22 @@ export const CHECK_IDS = Object.freeze([
   'memory-region-excluded',
   'memory-cmek-global-conflict',
   'memory-residency-ml-processing',
+  'memory-auto-promoted-spanner',
+  'memory-multiregion-no-dr',
+  'state-pair-outside-multiregion-config',
   'eval-telemetry-prerequisite',
   'sandbox-egress-no-allowlist',
   'gateway-region-excluded',
   'armor-region-unavailable',
   'cloudrun-default-sa-risk',
+  'apigee-extproc-unavailable',
+  'apigee-checks-allows-direct-backend',
+  'apigee-extproc-gw-conflict',
   'apigee-extproc-egress-only',
+  'apigee-backend-only-isolation',
+  'apigee-backend-identity-and-obo',
+  'apigee-limits-and-preview-notes',
+  'apigee-no-destinations',
   'direct-armor-fail-open',
   'limited-preview',
   'model-not-screened',
@@ -78,11 +94,30 @@ export const CHECK_IDS = Object.freeze([
   'claude-entitlement-note',
   'hcv-not-documented-geap',
   'workforce-quota-vs-wif',
+  'obo-needs-user-creds',
+  'obo-on-scheduled-job',
   'cloudrun-mcp-auth-note',
   'rag-engine-no-residency-error',
+  'rag-engine-unsupported-region',
+  'rag-engine-preview-blocked',
   'rag-engine-region-allowlist',
+  'obo-vector-acl-gap',
   'rag-acl-confused-deputy',
   'google-search-no-private-data',
+  'google-search-untrusted-web',
+  'ext-vector-residency',
+  'ext-vector-vpcsc',
+  'ext-vector-hipaa',
+  'ext-vector-secrets',
+  'external-llm-cross-boundary',
+  'oss-eval-online-gap',
+  'oss-eval-judge-boundary',
+  'rag-eval-pairing-tip',
+  'online-eval-p4sa-rbac',
+  'hitl-on-read-only',
+  'governance-opt-in-blocked',
+  'private-vpc-egress',
+  'unavailable-override',
 ]);
 
 /** @type {Record<Level, number>} */
@@ -120,9 +155,11 @@ export function buildChecks(plan, _steps) {
   const hasOwnKeys = inputs.encryption !== 'google-managed';
 
   const gwExcluded = REGION_LISTS.find((r) => r.rule === 'A-REG-GW')?.regions ?? [];
+  const idPreviewRegions = REGION_LISTS.find((r) => r.rule === 'A-REG-ID')?.regions ?? [];
   const armRegions = REGION_LISTS.find((r) => r.rule === 'A-REG-ARM')?.regions ?? [];
   const govRegions = REGION_LISTS.find((r) => r.rule === 'A-REG-GOV')?.regions ?? [];
   const memExcluded = REGION_LISTS.find((r) => r.rule === 'A-REG-MEM')?.regions ?? [];
+  const ragUnsupported = REGION_LISTS.find((r) => r.rule === 'A-REG-RAG')?.regions ?? [];
 
   const gwVerdict = pillars.gateway.verdict;
   const gwOpt = gwVerdict === 'recommended' ? pillars.gateway.selectedOption.id : 'defer';
@@ -154,10 +191,10 @@ export function buildChecks(plan, _steps) {
 
   if (hasOwnKeys && onRuntime && plan.multiRegionActive) {
       add(
-        'error',
+        'warn',
         'cmek-multiregion-conflict',
-        'Customer-Managed Encryption Keys (CMEK) cannot be used with multi-regional Agent Runtime',
-        'Customer-Managed Encryption Keys (CMEK) and External Key Manager (EKM) keys are unsupported on multi-regional Agent Runtime and deployed Sessions.',
+        'Multi-regional Agent Runtime endpoints disallow CMEK and EKM',
+        'Customer-Managed Encryption Keys (CMEK) and External Key Manager (EKM) keys are unsupported on native multi-regional Agent Runtime endpoints. Deploy paired single-region Runtime instances each bound to its own regional Cloud Key Management Service (KMS) or EKM key.',
         ['cmek-no-multiregion-runtime', 'ses-cmek-deployed-single-region', 'mem-region-encryption-fixed'],
         undefined,
         'resilience',
@@ -193,6 +230,125 @@ export function buildChecks(plan, _steps) {
       'secrets',
       [{ label: 'Use GCP Native secrets', patch: { secretsStack: 'gcp-native' } }],
     );
+  }
+
+  if (inputs.dataResidency) {
+    const secOptId = pillars.secrets.verdict === 'recommended' ? pillars.secrets.selectedOption.id : 'defer';
+    const globalSecretHit = secOptId === 'sec-secret-manager-global';
+    const ragSearchNoJurisdiction = pillars.tools.verdict === 'recommended' && inputs.ragMode === 'vertex-ai-search' && !plan.multiRegionJurisdiction;
+    const globalLogHit = pillars.eval.verdict === 'recommended' && plan.scopes['cloud-trace-log'].kind === 'global';
+    const govMlHit = d.governance.included;
+    const otherResHit = ragSearchNoJurisdiction || govMlHit || globalLogHit;
+    if (globalSecretHit) {
+      add(
+        'error',
+        otherResHit ? 'residency-blocks-global-services:secrets' : 'residency-blocks-global-services',
+        'Data residency conflicts with global Secret Manager replication',
+        'Global Secret Manager replicates secret payloads without regional restriction.',
+        ['kms-secret-replication'],
+        undefined,
+        'secrets',
+        [{ label: 'Use Regional Secret Manager', patch: { ov_secrets: 'auto' } }],
+      );
+    }
+    if (otherResHit) {
+      /** @type {string[]} */
+      const resNotes = [];
+      /** @type {SourceId[]} */
+      const resSources = [];
+      if (ragSearchNoJurisdiction) {
+        resNotes.push('Agent Search supports global, us, or eu locations only and cannot enforce residency outside US/EU.');
+        resSources.push('rag-search-locations');
+      }
+      if (govMlHit) {
+        resNotes.push('Semantic governance evaluates model policy calls within the parent us/eu multi-region.');
+        resSources.push('gov-ml-processing');
+      }
+      if (globalLogHit) {
+        resNotes.push('Default global Cloud Logging buckets violate strict residency unless replaced with regional log buckets.');
+        resSources.push('log-global-no-resiliency');
+      }
+      add(
+        'warn',
+        'residency-blocks-global-services',
+        'Data residency constrains multi-region services and global logging',
+        resNotes.join(' '),
+        [...new Set(resSources)],
+        undefined,
+        'eval',
+      );
+    }
+  }
+
+  const secOptId = pillars.secrets.verdict === 'recommended' ? pillars.secrets.selectedOption.id : 'defer';
+  if (hasOwnKeys && plan.multiRegionActive && plan.scopes['kms-ekm'].needsStandbyCopy) {
+    const globalSecCmek = inputs.encryption === 'cmek' && secOptId === 'sec-secret-manager-global';
+    add(
+      'warn',
+      'cmek-regional-keyring-required',
+      'Customer-managed encryption keys must match both deployment regions',
+      globalSecCmek
+        ? `Create regional Cloud Key Management Service (KMS) keyrings in ${inputs.region} and ${plan.secondaryRegion ?? 'your standby region'} for regional resources. Use a global Cloud KMS key for Global Secret Manager replication.`
+        : `Create matching Cloud Key Management Service (KMS) or External Key Manager (EKM) keyrings in ${inputs.region} and ${plan.secondaryRegion ?? 'your standby region'} for regional encrypted resources.`,
+      globalSecCmek ? ['kms-secret-cmek-global', 'kms-exact-same-location', 'rt-cmek-single-region', 'kms-sla'] : ['kms-exact-same-location', 'rt-cmek-single-region', 'kms-sla'],
+      undefined,
+      'secrets',
+      [{ label: 'Use Google-managed encryption', patch: { encryption: 'google-managed' } }],
+    );
+  }
+
+  if (plan.multiRegionActive && inputs.googleData && plan.scopes['dest:data'].kind === 'multi-region') {
+    add(
+      'warn',
+      'bigquery-multiregion-not-dr',
+      'BigQuery multi-region does not replicate across regions for failover',
+      'Selecting BigQuery US or EU multi-region adds zero cross-region redundancy or outage availability. Replicate datasets explicitly, unlike Cloud Storage dual/multi-region (Recovery Time Objective (RTO) = 0).',
+      ['bq-multiregion-no-ha', 'gcs-multiregion-rto0'],
+      undefined,
+      'resilience',
+    );
+  }
+
+  if (plan.multiRegionActive && d.gatewayOut.included && (inputs.mcpServers > 0 || inputs.authzModel === 'user-obo')) {
+    add(
+      'warn',
+      'registry-location-boundary',
+      'Agent Registry scopes do not aggregate single-region tools across regions',
+      'Agent Registry multi-region and global queries skip single-region servers, and Google remote tool servers (MCP) register in global only. Register custom servers and auth providers in both gateway regions.',
+      ['reg-no-cross-scope-aggregation', 'reg-google-mcp-global-only', 'reg-iap-same-location', 'am-same-region'],
+      'registry',
+      'tools',
+    );
+  }
+
+  if (plan.multiRegionActive && plan.scopes['model-armor'].kind === 'multi-region' && guardVerdict === 'recommended') {
+    add(
+      'info',
+      'armor-multiregion-tradeoff',
+      'Standalone Model Armor can share one US or EU multi-region template',
+      'Detached from Agent Gateway and regional keys, Model Armor shares one us or eu multi-region template across regions (no published Service Level Agreement (SLA)).',
+      ['ha-ma-multiregions', 'arm-no-global-ops', 'ha-vertex-sla-covered'],
+      'armor',
+      'guardrails',
+    );
+  }
+
+  if (inputs.callers === 'ge' && onRuntime && plan.multiRegionActive) {
+    const sec = plan.secondaryRegion ?? '';
+    const geCrossed = (inputs.region.startsWith('us-') && !sec.startsWith('us-')) || (inputs.region.startsWith('europe-') && !sec.startsWith('europe-'));
+    if (geCrossed || !plan.multiRegionJurisdiction) {
+      const targetRegion = inputs.region.startsWith('europe-') ? 'europe-west4' : 'us-central1';
+      add(
+        geCrossed || (inputs.region.startsWith('europe-') && inputs.dataResidency) ? 'error' : 'warn',
+        'ge-app-region-compatibility',
+        'Gemini Enterprise regional apps require matching primary and standby Runtime regions',
+        `Regional us and eu Gemini Enterprise apps match us- and europe- Agent Runtime regions only; ${inputs.region} needs a global Gemini Enterprise app.`,
+        ['ge-location-match', 'mod-multiregion-residency'],
+        undefined,
+        'deploy',
+        [{ label: `Move to ${targetRegion}`, patch: { region: targetRegion } }],
+      );
+    }
   }
 
   // ---- Low-level dependency errors (when user overrides a pillar into an incompatible pair) ---------------
@@ -309,7 +465,9 @@ export function buildChecks(plan, _steps) {
     );
   }
 
-  if ((inputs.memoryMode === 'sessions' || inputs.memoryMode === 'memory-bank') && !onRuntime && hasOwnKeys) {
+  const memOpt = pillars.memory.verdict === 'recommended' ? pillars.memory.selectedOption.id : 'defer';
+  const inUsOrEu = inputs.region.startsWith('us-') || (inputs.region.startsWith('europe-') && !['europe-west2', 'europe-west6'].includes(inputs.region));
+  if ((memOpt === 'mem-sessions' || memOpt === 'mem-memory-bank') && !onRuntime && hasOwnKeys && plan.multiRegionActive && !inUsOrEu) {
     add(
       'warn',
       'memory-cmek-global-conflict',
@@ -321,8 +479,7 @@ export function buildChecks(plan, _steps) {
     );
   }
 
-  const inUsOrEu = inputs.region.startsWith('us-') || (inputs.region.startsWith('europe-') && !['europe-west2', 'europe-west6'].includes(inputs.region));
-  if (inputs.memoryMode === 'memory-bank' && inputs.dataResidency && !inUsOrEu) {
+  if (memOpt === 'mem-memory-bank' && inputs.dataResidency && !inUsOrEu) {
     add(
       'warn',
       'memory-residency-ml-processing',
@@ -332,13 +489,68 @@ export function buildChecks(plan, _steps) {
       undefined,
       'memory',
       [
-        { label: 'Use regional Sessions only', patch: { memoryMode: 'sessions' } },
-        { label: 'Use Cloud Spanner / Firestore', patch: { memoryMode: 'external-dr' } },
+        { label: 'Use regional Sessions only', patch: { memoryMode: 'sessions', ov_memory: 'auto' } },
+        { label: 'Use Cloud Spanner / Firestore', patch: { memoryMode: 'external-dr', ov_memory: 'auto' } },
       ],
     );
   }
 
-  if (inputs.evalMode !== 'manual') {
+  if (plan.multiRegionActive && (inputs.memoryMode === 'sessions' || inputs.memoryMode === 'memory-bank') && memOpt === 'mem-external-spanner') {
+    const spannerMr = plan.scopes['spanner-dr'].kind === 'multi-region';
+    const durableScopeWords = spannerMr ? 'multi-region' : 'regional Cloud Spanner / Firestore';
+    add(
+      'info',
+      'memory-auto-promoted-spanner',
+      spannerMr
+        ? 'Managed state auto-promoted to external multi-region Spanner'
+        : 'Managed state auto-promoted to external Cloud Spanner / Firestore',
+      `Agent Platform Sessions has no published Service Level Agreement (SLA) or cross-region Disaster Recovery (DR). Cloud Spanner or Firestore provides ${durableScopeWords} failover.`,
+      ['ha-spanner-sla', 'ha-firestore-sla', 'c-rt-no-dr-docs'],
+      undefined,
+      'memory',
+    );
+  }
+
+  if (
+    plan.multiRegionActive &&
+    (memOpt === 'mem-sessions' || (memOpt === 'mem-memory-bank' && plan.scopes['memory-bank'].needsStandbyCopy))
+  ) {
+    add(
+      'warn',
+      'memory-multiregion-no-dr',
+      'Multi-region plan uses managed state with no published DR failover',
+      `${memOpt === 'mem-sessions' ? 'Agent Platform Sessions' : 'Single-region Memory Bank'} has no published Service Level Agreement (SLA) or documented cross-region Disaster Recovery (DR) replication APIs. Switch to Cloud Spanner or Firestore for multi-region failover.`,
+      ['ha-rt-multiregion-endpoints', 'c-rt-no-dr-docs', 'ha-spanner-sla'],
+      undefined,
+      'memory',
+      [{ label: 'Use Cloud Spanner / Firestore', patch: { memoryMode: 'external-dr', ov_memory: 'auto' } }],
+    );
+  }
+
+  if (
+    inputs.dataResidency &&
+    plan.multiRegionActive &&
+    memOpt === 'mem-external-spanner' &&
+    plan.scopes['spanner-dr'].kind !== 'multi-region'
+  ) {
+    const hubPatch = inputs.region.startsWith('europe-')
+      ? [{ label: 'Switch region to europe-west4', patch: { region: 'europe-west4' } }]
+      : inputs.region.startsWith('us-')
+        ? [{ label: 'Switch region to us-central1', patch: { region: 'us-central1' } }]
+        : undefined;
+    add(
+      'warn',
+      'state-pair-outside-multiregion-config',
+      'State pair is outside in-jurisdiction multi-region Firestore and Spanner configs',
+      `No verified in-jurisdiction multi-region Firestore or Cloud Spanner config covers ${inputs.region}. Plan uses paired regional instances (>=99.99% Service Level Agreement (SLA)) with application failover.`,
+      ['ha-firestore-eur3', 'ha-spanner-eur3', 'ha-spanner-eur5', 'ha-spanner-eur6', 'ha-firestore-nam5', 'ha-spanner-nam3', 'ha-spanner-sla', 'ha-firestore-sla'],
+      undefined,
+      'memory',
+      hubPatch,
+    );
+  }
+
+  if (inputs.evalMode !== 'manual' && pillars.eval.verdict === 'recommended' && pillars.eval.selectedOption.id !== 'eval-byo-oss') {
     const adkText =
       inputs.framework === 'adk'
         ? 'ADK agents require OTEL_SEMCONV_STABILITY_OPT_IN and OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT set to EVENT_ONLY (never true) with user consent.'
@@ -359,8 +571,8 @@ export function buildChecks(plan, _steps) {
       'warn',
       'sandbox-egress-no-allowlist',
       'Agent Sandbox has no inherited identity or native domain allowlist',
-      'Sandboxes run in a Google-managed project without your agent identity. Restricting outbound domains needs a Private Service Connect interface plus Cloud Network Address Translation (NAT) or firewall.',
-      ['sb-no-inherited-identity', 'sb-internet-needs-nat', 'sb-egress-via-psc'],
+      'Sandboxes run in a Google-managed project without your agent identity. Restricting outbound domains needs a Private Service Connect interface plus Cloud Network Address Translation (NAT) or firewall. Audit logs record sandbox startup calls, not internal container processes.',
+      ['sb-no-inherited-identity', 'sb-internet-needs-nat', 'sb-egress-via-psc', 'sb-no-inside-audit'],
       undefined,
       'tools',
     );
@@ -380,14 +592,15 @@ export function buildChecks(plan, _steps) {
     );
   }
 
-  if (!armRegions.includes(inputs.region) && (exposed || guardOpt === 'guard-gw-armor' || guardOpt === 'guard-direct-armor' || guardOpt === 'guard-gw-armor-sgp')) {
+  if (!armRegions.includes(inputs.region) && (guardVerdict === 'recommended' || exposed)) {
     const to = fallbackRegion('armor', inputs);
+    const apigeeArmor = guardOpt === 'guard-apigee-armor';
     add(
       'warn',
       'armor-region-unavailable',
       `Model Armor is not offered in ${inputs.region}`,
-      `Both gateway and direct Model Armor endpoints are unavailable in ${inputs.region}.`,
-      ['arm-regions', 'arm-same-region'],
+      `Both gateway and direct Model Armor endpoints are unavailable in ${inputs.region}.${apigeeArmor ? (inputs.dataResidency ? ' Single-region data residency also blocks Apigee cross-region Model Armor routing.' : ' Apigee routes Model Armor screening to a supported region or us/eu multi-region.') : ''}`,
+      ['arm-regions', 'arm-same-region', ...(apigeeArmor ? /** @type {SourceId[]} */ (['ha-ma-multiregions']) : [])],
       'armor',
       'guardrails',
       [{ label: `Move to ${to}`, patch: { region: to } }],
@@ -411,10 +624,148 @@ export function buildChecks(plan, _steps) {
       'warn',
       'apigee-extproc-egress-only',
       'Apigee extension processor covers egress in one region only',
-      'Apigee external processor integration works only on Agent-to-Anywhere (egress) in the same region, not Client-to-Agent ingress.',
+      'Apigee extension processor integration works only on Agent-to-Anywhere (egress) in the same region, not Client-to-Agent ingress.',
       ['alt-gw-apigee-extproc'],
       'gatewayOut',
       'gateway',
+    );
+  }
+
+  if (
+    inputs.toolAccess === 'apigee-checks' &&
+    (!onRuntime || gwExcluded.includes(inputs.region) || (idPreviewRegions.includes(inputs.region) && !inputs.allowPreview))
+  ) {
+    /** @type {Fix[]} */
+    const extFixes = [{ label: 'Route through Apigee API gateway instead', patch: { toolAccess: 'apigee-proxy' } }];
+    if (!onRuntime) extFixes.push({ label: 'Switch to Agent Runtime', patch: { host: 'runtime' } });
+    if (onRuntime && !gwExcluded.includes(inputs.region) && idPreviewRegions.includes(inputs.region) && !inputs.allowPreview) {
+      extFixes.push({ label: 'Allow Preview features', patch: { allowPreview: true } });
+    }
+    if (onRuntime && gwExcluded.includes(inputs.region)) {
+      const to = fallbackRegion('gatewayOut', inputs);
+      extFixes.push({ label: `Move to ${to}`, patch: { region: to } });
+    }
+    add(
+      'error',
+      'apigee-extproc-unavailable',
+      'Apigee Extension Processor requires Managed Agent Gateway on Agent Runtime',
+      'Apigee Extension Processor attaches only to Google-managed Agent Gateway egress in GA or Preview-enabled Agent Runtime regions. Route via an in-path Apigee proxy, Agent Runtime, or an available region.',
+      ['alt-gw-apigee-extproc', 'apigee-extproc-no-forward', 'loc-gateway-excluded', 'id-regions'],
+      'gatewayOut',
+      'gateway',
+      extFixes,
+    );
+  }
+
+  if (plan.apigeeExtProc && inputs.toolAccess === 'apigee-checks' && inputs.mcpServers + inputs.apis > 0) {
+    add(
+      'warn',
+      'apigee-checks-allows-direct-backend',
+      'Apigee policy checks inspect out-of-band without blocking direct backend callers',
+      'Apigee Extension Processor evaluates verdicts out-of-band without forwarding traffic or translating REST to tool servers (MCP). Agent Gateway calls backends directly unless you route via an Apigee proxy.',
+      ['apigee-extproc-no-forward', 'apigee-extproc-policies-supported', 'alt-gw-apigee-extproc'],
+      'gatewayOut',
+      'gateway',
+      [{ label: 'Switch to via Apigee API gateway', patch: { toolAccess: 'apigee-proxy' } }],
+    );
+  }
+
+  if (inputs.toolAccess === 'apigee-proxy' && gwOpt === 'gw-apigee-extproc') {
+    add(
+      'warn',
+      'apigee-extproc-gw-conflict',
+      'Extension processor gateway does not front backends in-path',
+      'Gateway + Apigee Extension Processor is out-of-band with no target and provides no Model Context Protocol (MCP) Discovery Proxy. Reset Gateway to Automatic for in-path Apigee fronting.',
+      ['apigee-extproc-no-forward', 'apigee-mcp-discovery-proxy', 'alt-gw-apigee-extproc'],
+      'gatewayOut',
+      'gateway',
+      [{ label: 'Use automatic gateway (#1)', patch: { ov_gateway: 'auto' } }],
+    );
+  }
+
+  if (plan.apigeeInPath && inputs.mcpServers + inputs.apis > 0) {
+    add(
+      'info',
+      'apigee-backend-only-isolation',
+      'Enforce Apigee-only backend access and scope egress allowlists',
+      'Blueprint convention (not in Google Cloud docs): restrict backend VPC firewalls, Cloud Run IAM, or client certificates to Apigee callers only. Scope egress allowlists solely to the Apigee proxy host.',
+      ['c-apigee-backend-only', 'gw-egress-default-deny', 'apigee-google-auth-target'],
+      undefined,
+      'tools',
+    );
+
+    const isObo = inputs.authzModel === 'user-obo';
+    add(
+      isObo ? 'warn' : 'info',
+      'apigee-backend-identity-and-obo',
+      isObo
+        ? 'Apigee terminates caller identity unless On-Behalf-Of tokens pass through'
+        : 'Backends see Apigee proxy identity by default',
+      isObo
+        ? 'Apigee authenticates Google Cloud backends using its proxy service account by default. Propagate caller OpenID Connect (OIDC) assertions for per-user On-Behalf-Of (OBO) access (blueprint convention), and avoid cookie arguments replacing headers.'
+        : 'Apigee backend connection settings (TargetEndpoint) send proxy service account OpenID Connect (OIDC) or OAuth tokens rather than the agent identity. Mediated backends enforce authorization against Apigee credentials.',
+      isObo
+        ? ['apigee-google-auth-target', 'apigee-mcp-cookie-gotcha', 'c-apigee-obo-passthrough']
+        : ['apigee-google-auth-target', 'apigee-mcp-discovery-proxy'],
+      undefined,
+      'tools',
+    );
+  }
+
+  const apigeePreviewSyncGap = plan.apigeeInPath && d.registry.included && !inputs.allowPreview;
+  const apigeeSw1Capacity = plan.apigeeInPath && inputs.region === 'europe-southwest1' && inputs.mcpServers + inputs.apis > 0;
+  const apigeeVpcscLimit = plan.apigeeInPath && inputs.vpcsc;
+  if (apigeePreviewSyncGap || apigeeSw1Capacity || apigeeVpcscLimit || plan.apigeeExtProc) {
+    /** @type {string[]} */
+    const limitNotes = [];
+    /** @type {SourceId[]} */
+    const limitSources = [];
+    if (apigeePreviewSyncGap) {
+      limitNotes.push('Apigee API hub auto-sync to Agent Registry is Preview, so register the Apigee proxy in Agent Registry manually.');
+      limitSources.push('apigee-hub-registry-preview', 'reg-directory');
+    }
+    if (apigeeSw1Capacity) {
+      limitNotes.push('Apigee tool proxy infrastructure may face capacity limits in europe-southwest1.');
+      limitSources.push('apigee-mcp-capacity-regions');
+    }
+    if (apigeeVpcscLimit) {
+      limitNotes.push('Apigee API hub insights are unavailable under VPC Service Controls, and GET calls return a 405 error because Server-Sent Events (SSE) streams are unsupported.');
+      limitSources.push('apigee-mcp-capacity-regions');
+    }
+    if (plan.apigeeExtProc) {
+      limitNotes.push('Egress gateways allow at most four authorization policies, and Model Armor runs in one layer only.');
+      limitSources.push('gw-egress-max-4-policies', 'arm-one-layer');
+    }
+    const limitLevel = apigeePreviewSyncGap || apigeeSw1Capacity ? 'warn' : 'info';
+    const limitFixes =
+      apigeePreviewSyncGap && inputs.toolAccess === 'apigee-proxy' && inputs.ov_gateway === 'auto' && inputs.ov_tools === 'auto' && !apigeeSw1Capacity && !apigeeVpcscLimit && !plan.apigeeExtProc
+        ? [{ label: 'Allow Preview features', patch: { allowPreview: true } }]
+        : [];
+    add(
+      limitLevel,
+      'apigee-limits-and-preview-notes',
+      'Apigee integration limits and Preview sync scope',
+      limitNotes.join(' '),
+      [...new Set(limitSources)],
+      undefined,
+      plan.apigeeExtProc ? 'gateway' : 'tools',
+      limitFixes,
+    );
+  }
+
+  if (inputs.toolAccess !== 'direct' && inputs.mcpServers + inputs.apis === 0) {
+    add(
+      'warn',
+      'apigee-no-destinations',
+      'Apigee tool access set with zero tool servers or APIs',
+      'Apigee tool fronting or policy checks were selected while both tool servers (MCP) and outside REST APIs are zero.',
+      ['alt-gw-apigee-when', 'apigee-mcp-discovery-proxy'],
+      undefined,
+      'tools',
+      [
+        { label: 'Add 1 outside REST API', patch: { apis: 1 } },
+        { label: 'Reset to direct via egress gateway', patch: { toolAccess: 'direct' } },
+      ],
     );
   }
 
@@ -431,6 +782,9 @@ export function buildChecks(plan, _steps) {
   }
 
   for (const a of /** @type {PartId[]} */ (Object.keys(d))) {
+    if (a === 'telemetry' && pillars.eval.verdict === 'recommended' && pillars.eval.selectedOption.id === 'eval-byo-siem' && inputs.evalMode === 'manual') {
+      continue;
+    }
     if (d[a].included && d[a].availability.stage === 'limited') {
       add(
         'warn',
@@ -504,7 +858,7 @@ export function buildChecks(plan, _steps) {
     );
   }
 
-  if ((onRuntime || inputs.memoryMode === 'sessions' || inputs.memoryMode === 'memory-bank') && (sensitive || inputs.hipaa)) {
+  if ((memOpt === 'mem-sessions' || memOpt === 'mem-memory-bank') && (sensitive || inputs.hipaa)) {
     add(
       'warn',
       'session-data-governance',
@@ -554,7 +908,7 @@ export function buildChecks(plan, _steps) {
     );
   }
 
-  if (inputs.secretsStack === 'hashicorp-vault') {
+  if (pillars.secrets.verdict === 'recommended' && pillars.secrets.selectedOption.id === 'sec-hashicorp-vault') {
     add(
       'info',
       'hcv-not-documented-geap',
@@ -578,7 +932,49 @@ export function buildChecks(plan, _steps) {
     );
   }
 
-  if (inputs.framework !== 'adk' && inputs.creds !== 'none' && onRuntime && inputs.secretsStack === 'gcp-native') {
+  if (inputs.authzModel === 'user-obo' && inputs.creds !== 'user' && inputs.callers !== 'jobs') {
+    add(
+      'warn',
+      'obo-needs-user-creds',
+      'User On-Behalf-Of (OBO) needs user-scoped credentials',
+      "User On-Behalf-Of (OBO) authorization needs user-scoped credentials such as 3-legged OAuth, or every caller shares the agent's own privileges.",
+      ['id-three-identities', 'am-3lo-when', 'id-consented-token'],
+      'auth',
+      'identity',
+      [{ label: 'Delegate user credentials (3-legged OAuth)', patch: { creds: 'user' } }],
+    );
+  }
+
+  if (inputs.authzModel === 'user-obo' && inputs.callers === 'jobs') {
+    add(
+      'warn',
+      'obo-on-scheduled-job',
+      'Scheduled jobs cannot interactively approve user OBO access',
+      'User On-Behalf-Of (OBO) assumes a live user session, while scheduled jobs run unattended without 3-legged OAuth consent prompts.',
+      ['am-3lo-frontend', 'am-3lo-consent', 'id-three-identities'],
+      'auth',
+      'identity',
+      [{ label: 'Switch to Agent Role-Based Access Control (RBAC)', patch: { authzModel: 'agent-rbac' } }],
+    );
+  }
+
+  if (inputs.authzModel === 'hitl-policy' && inputs.actions === 'read') {
+    add(
+      'info',
+      'hitl-on-read-only',
+      'Human-in-the-Loop (HITL) adds latency to read-only agents',
+      'Human-in-the-Loop (HITL) approval adds review latency when an agent only reads data and makes no external writes.',
+      ['c-hitl-write', 'c-authz-hitl-code'],
+      undefined,
+      'guardrails',
+      [
+        { label: 'Use Agent Role-Based Access Control (RBAC)', patch: { authzModel: 'agent-rbac' } },
+        { label: 'Mark tool actions as write', patch: { actions: 'write' } },
+      ],
+    );
+  }
+
+  if (inputs.framework !== 'adk' && inputs.creds !== 'none' && onRuntime && pillars.secrets.selectedOption.id !== 'sec-hashicorp-vault') {
     add(
       'info',
       'non-adk-auth-fallback',
@@ -615,7 +1011,7 @@ export function buildChecks(plan, _steps) {
     );
   }
 
-  if (inputs.actions === 'write' && !inputs.enableGovernance) {
+  if (inputs.actions === 'write' && !inputs.enableGovernance && inputs.authzModel !== 'hitl-policy') {
     const canOptIn = onRuntime && govRegions.includes(inputs.region) && inputs.allowPreview && (gwOpt === 'gw-managed' || gwOpt === 'gw-apigee-extproc');
     add(
       'info',
@@ -626,6 +1022,45 @@ export function buildChecks(plan, _steps) {
       'governance',
       'guardrails',
       canOptIn ? [{ label: 'Enable action rules (Preview)', patch: { enableGovernance: true } }] : [],
+    );
+  }
+
+  if (inputs.enableGovernance && guardOpt !== 'guard-gw-armor-sgp') {
+    const blockers = [];
+    if (!onRuntime) blockers.push(PRODUCT.runtime);
+    if (inputs.actions !== 'write') blockers.push('write actions');
+    if (!govRegions.includes(inputs.region)) blockers.push('supported region');
+    if (!inputs.allowPreview) blockers.push('Preview enabled');
+    if (gwOpt !== 'gw-managed' && gwOpt !== 'gw-apigee-extproc') blockers.push('Managed Agent Gateway');
+    if (guardVerdict !== 'recommended' || (inputs.ov_guardrails !== 'auto' && guardOpt !== 'guard-gw-armor-sgp')) {
+      blockers.push('automatic guardrails');
+    }
+    add(
+      'warn',
+      'governance-opt-in-blocked',
+      'Action rules (Preview) cannot run in this configuration',
+      `Semantic governance is inactive without: ${blockers.join(', ')}.`,
+      ['gov-preview', 'gov-regions', 'gov-needs-both'],
+      'governance',
+      'guardrails',
+      [
+        { label: 'Turn off Action rules (Preview)', patch: { enableGovernance: false } },
+        ...(!onRuntime || inputs.actions !== 'write' || !inputs.allowPreview || !govRegions.includes(inputs.region)
+          ? [
+              {
+                label: 'Enable on Agent Runtime (Preview)',
+                patch: /** @type {Partial<Inputs>} */ ({
+                  host: 'runtime',
+                  actions: 'write',
+                  allowPreview: true,
+                  ...(govRegions.includes(inputs.region) ? {} : { region: 'us-central1' }),
+                  ov_gateway: 'auto',
+                  ov_guardrails: 'auto',
+                }),
+              },
+            ]
+          : []),
+      ],
     );
   }
 
@@ -681,8 +1116,8 @@ export function buildChecks(plan, _steps) {
     add(
       'info',
       'destinations-to-list',
-      `${capitalize(count(n, 'destination'))} to list`,
-      'Outside services are always listed by hand. Default quota is 100 of each kind per project.',
+      `${capitalize(count(n, 'destination'))} to register`,
+      'Outside services are always registered in Agent Registry by hand. Default quota is 100 of each kind per project.',
       ['reg-endpoints-manual', 'reg-quota-100'],
       'registry',
       'tools',
@@ -755,6 +1190,21 @@ export function buildChecks(plan, _steps) {
 
   if (inputs.modelMode === 'external-llm') {
     add('info', 'outside-model', 'An outside AI model is one more destination', 'List it and allow it like any outside service.', ['gw-llm-access', 'apigee-when'], 'gatewayOut', 'model');
+    if (inputs.dataResidency || inputs.vpcsc || inputs.hipaa) {
+      add(
+        'warn',
+        'external-llm-cross-boundary',
+        'External AI model crosses residency, perimeter, or HIPAA boundaries',
+        'Prompts and tool schemas leave Google Cloud when calling an external Large Language Model (LLM) API, bypassing regional residency and VPC Service Controls.',
+        ['gw-llm-access', 'c-hipaa-silent', 'loc-residency'],
+        'gatewayOut',
+        'model',
+        [
+          { label: 'Use Gemini Regional Pay-as-you-go', patch: { modelMode: 'gemini-payg' } },
+          { label: 'Use Model Garden Third-Party', patch: { modelMode: 'model-garden-3p' } },
+        ],
+      );
+    }
   }
 
   if (inputs.callers === 'ge') {
@@ -789,8 +1239,8 @@ export function buildChecks(plan, _steps) {
         'info',
         'ge-screening',
         `Screening set in ${PRODUCT.ge} skips the agent and model`,
-        `${PRODUCT.armor} in ${PRODUCT.ge} covers registered tools and agents only, not models, data stores, or connectors. Platform availability covers 99.5% Stream Assist or 99.9% Search Service Level Agreement (SLA).`,
-        ['ge-model-armor-not-auto', 'gwh-ge-not-routed', 'ha-ge-sla'],
+        `${PRODUCT.armor} in ${PRODUCT.ge} covers registered tools and agents only, not models, data stores, or connectors. Gemini Enterprise Search carries a 99.9% Service Level Agreement (SLA), while StreamAssist excludes Agent Runtime agents.`,
+        ['ge-model-armor-not-auto', 'gwh-ge-not-routed', 'ha-ge-sla', 'ha-ge-sla-rt-exclusion'],
         'armor',
         'guardrails',
       );
@@ -861,16 +1311,38 @@ export function buildChecks(plan, _steps) {
       'gatewayOut',
       'gateway',
     );
+  } else if (inputs.privateDest) {
+    const hostHint =
+      inputs.host === 'cloudrun'
+        ? 'Cloud Run reaches private VPC targets using Direct VPC Egress and Secure Web Proxy (SWP) or Cloud Network Address Translation (NAT).'
+        : inputs.host === 'gke'
+          ? 'Private GKE clusters reach VPC targets using Private Service Connect, Cloud Network Address Translation (NAT), or Secure Web Proxy (SWP).'
+          : inputs.host === 'other'
+            ? 'External clusters reach private Google Cloud VPC endpoints over Cloud Interconnect or High Availability (HA) encrypted tunnels.'
+            : 'Agent Runtime reaches private VPC targets over Private Service Connect interfaces when egress gateway is omitted.';
+    add(
+      'info',
+      'private-vpc-egress',
+      `Private VPC access on ${host} uses VPC egress configuration`,
+      hostHint,
+      ['gwn-when-vpc', 'alt-gw-cloud-nat', 'alt-gw-swp-egress'],
+      undefined,
+      'gateway',
+    );
   }
 
   if (inputs.criticality !== 'tier3' && gwOpt !== 'gw-apigee-extproc' && gwOpt !== 'gw-apigee-standalone' && gwOpt !== 'defer') {
-    const apigeeOpt = (onRuntime && gwExcluded.includes(inputs.region)) || inputs.host === 'other' ? 'opt1' : 'opt2';
+    const apigeeIdx = pillars.gateway.options.findIndex((o) => o.available && (o.id === 'gw-apigee-extproc' || o.id === 'gw-apigee-standalone'));
+    const apigeeOpt = /** @type {'opt1' | 'opt2' | 'opt3'} */ (`opt${apigeeIdx >= 0 ? apigeeIdx + 1 : 1}`);
+    const swpTokenPreview = gwOpt === 'gw-alb-armor-swp';
     add(
       'info',
       'no-token-budget',
-      'No token budget is active on this gateway path',
-      'Agent Gateway token budgets are not yet available. Add Apigee to enforce Large Language Model (LLM) token quotas and cost ceilings.',
-      ['tok-coming-soon', 'alt-gw-apigee-token-quota', 'c-finops-controls'],
+      swpTokenPreview ? 'Native token budgets on Secure Web Proxy are Preview' : 'No token budget is active on this gateway path',
+      swpTokenPreview
+        ? 'Native token management policies on Secure Web Proxy (SWP) are Preview on Cloud Run and GKE. Add Apigee for generally available Large Language Model (LLM) token quotas.'
+        : 'Native token management policies are Preview for GKE and Cloud Run only, not Agent Runtime. Add Apigee to enforce Large Language Model (LLM) token quotas.',
+      ['tok-management-preview', 'tok-runtimes', 'alt-gw-apigee-token-quota', 'c-finops-controls'],
       'gatewayOut',
       'gateway',
       [{ label: 'Use Apigee for token budgets', patch: { ov_gateway: apigeeOpt } }],
@@ -943,72 +1415,307 @@ export function buildChecks(plan, _steps) {
     );
   }
 
-  if (inputs.ragMode === 'rag-engine' && inputs.dataResidency) {
+  if (pillars.tools.verdict === 'recommended') {
+    if (inputs.ragMode === 'rag-engine' && inputs.dataResidency) {
+      add(
+        'error',
+        'rag-engine-no-residency-error',
+        'RAG Engine does not support Data Residency or Access Transparency',
+        'Vertex AI Retrieval-Augmented Generation (RAG) Engine excludes Data Residency and Access Transparency (AXT). Choose Agent Search or a bring-your-own vector store for regional residency.',
+        ['rag-security-controls', 'rag-search-locations'],
+        undefined,
+        'tools',
+        [
+          { label: 'Use Agent Search (us/eu residency)', patch: { ragMode: 'vertex-ai-search' } },
+          { label: 'Use BYO Vector Store (AlloyDB / Spanner)', patch: { ragMode: 'byo-vector' } },
+        ],
+      );
+    }
+
+    if (inputs.ragMode === 'rag-engine' && ragUnsupported.includes(inputs.region)) {
+      add(
+        'error',
+        'rag-engine-unsupported-region',
+        `RAG Engine is not supported in ${inputs.region}`,
+        `Vertex AI Retrieval-Augmented Generation (RAG) Engine is not offered in ${inputs.region}. Move to europe-west4 (GA) or switch to Agent Search.`,
+        ['rag-supported-regions-list', 'rag-overview'],
+        undefined,
+        'tools',
+        [
+          { label: 'Move to europe-west4 (GA, no allowlist)', patch: { region: 'europe-west4' } },
+          { label: 'Switch to Agent Search (GA)', patch: { ragMode: 'vertex-ai-search' } },
+        ],
+      );
+    }
+
+    const ragOpt = pillars.tools.options.find((opt) => opt.id === 'tools-rag-grounding');
+    if (inputs.ragMode === 'rag-engine' && !ragUnsupported.includes(inputs.region) && ragOpt && !ragOpt.available) {
+      add(
+        'error',
+        'rag-engine-preview-blocked',
+        `RAG Engine is Preview in ${inputs.region} and Preview is off`,
+        `Vertex AI Retrieval-Augmented Generation (RAG) Engine is Preview in ${inputs.region}. Allow Preview features, move to europe-west4, or switch to Agent Search.`,
+        ['rag-regions-allowlist', 'rag-overview'],
+        undefined,
+        'tools',
+        [
+          { label: 'Allow Preview features', patch: { allowPreview: true } },
+          { label: 'Switch to Agent Search (GA)', patch: { ragMode: 'vertex-ai-search' } },
+          { label: 'Move to europe-west4 (GA)', patch: { region: 'europe-west4' } },
+        ],
+      );
+    }
+
+    if (inputs.ragMode === 'rag-engine' && !ragUnsupported.includes(inputs.region) && !['europe-west3', 'europe-west4'].includes(inputs.region)) {
+      const allowlistRegions = ['us-central1', 'us-east1', 'us-east4', 'europe-west1'];
+      const isAllowlist = allowlistRegions.includes(inputs.region);
+      add(
+        'warn',
+        'rag-engine-region-allowlist',
+        isAllowlist ? `RAG Engine requires allowlist approval in ${inputs.region}` : `RAG Engine is Preview in ${inputs.region}`,
+        isAllowlist
+          ? `New projects need allowlist access for Retrieval-Augmented Generation (RAG) Engine in ${inputs.region}. Switch to europe-west4 for GA without an allowlist.`
+          : `Retrieval-Augmented Generation (RAG) Engine is generally available without an allowlist in europe-west3 and europe-west4.`,
+        ['rag-regions-allowlist', 'rag-overview'],
+        undefined,
+        'tools',
+        [
+          { label: 'Move to europe-west4 (GA, no allowlist)', patch: { region: 'europe-west4' } },
+          { label: 'Switch to Agent Search (GA)', patch: { ragMode: 'vertex-ai-search' } },
+        ],
+      );
+    }
+
+    const oboVectorGap =
+      inputs.authzModel === 'user-obo' &&
+      (inputs.ragMode === 'rag-engine' || inputs.ragMode === 'byo-vector' || inputs.ragMode === 'byo-vector-external');
+
+    if (oboVectorGap) {
+      add(
+        'warn',
+        'obo-vector-acl-gap',
+        inputs.ragMode === 'byo-vector'
+          ? 'BYO vector database needs per-user Row-Level Security (RLS)'
+          : 'Selected RAG store lacks automatic per-user document ACLs',
+        inputs.ragMode === 'byo-vector'
+          ? 'By-your-own vector databases need explicit Row-Level Security (RLS) per user because queries run with app credentials.'
+          : 'Vertex AI Retrieval-Augmented Generation (RAG) Engine and external vector stores do not inherit per-user document Access Control Lists (ACLs) automatically.',
+        inputs.ragMode === 'byo-vector'
+          ? ['c-authz-obo-acl', 'rag-byo-alloydb-pgvector', 'rag-byo-spanner-vector']
+          : ['c-authz-obo-acl', 'rag-search-acl'],
+        undefined,
+        'tools',
+        [{ label: 'Switch to Agent Search (per-user ACLs)', patch: { ragMode: 'vertex-ai-search' } }],
+      );
+    }
+
+    if (
+      !oboVectorGap &&
+      inputs.ragMode !== 'none' &&
+      inputs.ragMode !== 'google-search' &&
+      (inputs.sensitivity === 'personal' || inputs.sensitivity === 'regulated' || inputs.creds === 'user' || inputs.idpStack === 'byo-idp')
+    ) {
+      add(
+        'warn',
+        'rag-acl-confused-deputy',
+        'Enforce document access controls in Search and RAG to avoid data leaks',
+        'Without per-user Access Control List (ACL) or row-level filtering, Retrieval-Augmented Generation (RAG) can leak restricted documents across callers. Agent Search data source access control is Preview.',
+        ['rag-search-acl', 'rag-byo-alloydb-pgvector', 'rag-byo-spanner-vector'],
+        undefined,
+        'tools',
+      );
+    }
+
+    if (inputs.ragMode === 'google-search' && (inputs.googleData || inputs.sensitivity === 'personal' || inputs.sensitivity === 'regulated')) {
+      add(
+        'warn',
+        'google-search-no-private-data',
+        'Grounding with Google Search covers public web pages only',
+        'Grounding with Google Search never indexes private or internal Google Cloud buckets, BigQuery tables, or company records. Switch to Agent Search or Retrieval-Augmented Generation (RAG) Engine for private corpora.',
+        ['rag-search-google-grounding', 'rag-search-grounding'],
+        undefined,
+        'tools',
+        [
+          { label: 'Switch to Agent Search', patch: { ragMode: 'vertex-ai-search' } },
+          { label: 'Switch to Retrieval-Augmented Generation (RAG) Engine', patch: { ragMode: 'rag-engine' } },
+        ],
+      );
+    }
+
+    if (inputs.ragMode === 'google-search' && pillars.guardrails.verdict === 'defer') {
+      add(
+        'warn',
+        'google-search-untrusted-web',
+        'Web search grounding reads untrusted public pages without guardrails',
+        'Google Search grounding fetches live public web snippets that can carry prompt injections while content screening is deferred.',
+        ['rag-search-google-grounding', 'arm-screens', 'c-screen-when'],
+        undefined,
+        'guardrails',
+        [{ label: 'Enable untrusted text screening', patch: { untrusted: true, ov_guardrails: 'auto' } }],
+      );
+    }
+
+    if (inputs.ragMode === 'byo-vector-external') {
+      if (inputs.dataResidency) {
+        add(
+          'warn',
+          'ext-vector-residency',
+          'External vector database leaves regional Google Cloud residency',
+          'Queries and embeddings leave Google Cloud for your third-party vector host unless the vendor runs inside your required region.',
+          ['c-ext-vector-egress', 'loc-residency'],
+          undefined,
+          'tools',
+          [
+            { label: 'Use GCP Vector Store (AlloyDB / Spanner)', patch: { ragMode: 'byo-vector' } },
+            { label: 'Use Agent Search', patch: { ragMode: 'vertex-ai-search' } },
+          ],
+        );
+      }
+      if (inputs.vpcsc) {
+        add(
+          'warn',
+          'ext-vector-vpcsc',
+          'External vector database sits outside the VPC Service Controls perimeter',
+          'VPC Service Controls boundaries do not govern external SaaS vector databases; inspect egress gateway rules and private connectivity.',
+          ['c-ext-vector-egress', 'vpcsc-runtime-before-deploy', 'gw-egress-default-deny'],
+          undefined,
+          'tools',
+          [
+            { label: 'Use Agent Search inside perimeter', patch: { ragMode: 'vertex-ai-search' } },
+            { label: 'Use GCP Vector Store (AlloyDB / Spanner)', patch: { ragMode: 'byo-vector' } },
+          ],
+        );
+      }
+      if (inputs.hipaa) {
+        add(
+          'warn',
+          'ext-vector-hipaa',
+          'Verify HIPAA Business Associate Agreement for external vector store',
+          'Confirm an active Business Associate Agreement (BAA) covers your third-party vector store before storing Protected Health Information (PHI).',
+          ['c-ext-vector-egress', 'c-hipaa-silent'],
+          undefined,
+          'tools',
+          [{ label: 'Use GCP Vector Store (AlloyDB / Spanner)', patch: { ragMode: 'byo-vector' } }],
+        );
+      }
+    }
+  }
+
+  if (inputs.ragMode === 'byo-vector-external' && pillars.secrets.verdict === 'defer') {
+    add(
+      'warn',
+      'ext-vector-secrets',
+      'External vector database needs API key or token management',
+      'Secrets management was deferred, but external vector stores use API keys or OAuth tokens stored outside agent code.',
+      ['c-ext-vector-egress', 'alt-sec-secret-manager'],
+      undefined,
+      'secrets',
+      [{ label: 'Enable secrets management (auto)', patch: { ov_secrets: 'auto' } }],
+    );
+  }
+
+  if (pillars.eval.verdict === 'recommended') {
+    const evalOptId = pillars.eval.selectedOption.id;
+    if (evalOptId === 'eval-byo-oss' && inputs.evalMode === 'online-offline') {
+      add(
+        'warn',
+        'oss-eval-online-gap',
+        'Open-source suites alone do not run Vertex AI live trace monitors',
+        'Open-source suites like RAGAS score CI/CD datasets offline rather than alerting on live Cloud Trace telemetry. Pair with Vertex AI for online alerts.',
+        ['c-eval-oss-online-gap', 'eval-online-needs-trace', 'eval-alerts-source'],
+        undefined,
+        'eval',
+        [
+          { label: 'Use Hybrid (Vertex AI + RAGAS)', patch: { evalStack: 'hybrid-eval', ov_eval: 'auto' } },
+          { label: 'Use Vertex AI Agent Evaluation', patch: { evalStack: 'gcp-native', ov_eval: 'auto' } },
+        ],
+      );
+    }
+    if ((evalOptId === 'eval-byo-oss' || evalOptId === 'eval-hybrid-vertex-oss') && inputs.modelMode === 'external-llm' && (inputs.dataResidency || inputs.vpcsc || inputs.hipaa)) {
+      add(
+        'warn',
+        'oss-eval-judge-boundary',
+        'Open-source eval judge leaves GCP residency or perimeter boundaries',
+        'If your RAGAS or DeepEval judge calls an external model API, evaluation datasets leave Google Cloud. Route the judge to regional Gemini instead.',
+        ['c-eval-oss', 'gw-egress-default-deny', 'loc-residency'],
+        undefined,
+        'eval',
+        [{ label: 'Route model and judge to regional Gemini', patch: { modelMode: 'gemini-payg' } }],
+      );
+    }
+    if (
+      pillars.tools.verdict === 'recommended' &&
+      (inputs.ragMode === 'vertex-ai-search' || inputs.ragMode === 'rag-engine' || inputs.ragMode === 'byo-vector' || inputs.ragMode === 'byo-vector-external') &&
+      inputs.evalMode !== 'manual' &&
+      evalOptId !== 'eval-byo-oss' &&
+      evalOptId !== 'eval-hybrid-vertex-oss'
+    ) {
+      add(
+        'info',
+        'rag-eval-pairing-tip',
+        'Consider adding RAGAS or DeepEval checks for RAG quality',
+        'Retrieval-Augmented Generation (RAG) benefits from faithfulness and context-recall metrics alongside trajectory checks. Choose Hybrid in Evaluation stack to pair them.',
+        ['c-eval-hybrid', 'eval-kinds'],
+        undefined,
+        'eval',
+        [{ label: 'Switch to Hybrid (Vertex AI + RAGAS)', patch: { evalStack: 'hybrid-eval', ov_eval: 'auto' } }],
+      );
+    }
+    if (inputs.evalMode === 'online-offline' && evalOptId !== 'eval-byo-oss') {
+      add(
+        'info',
+        'online-eval-p4sa-rbac',
+        'Restrict OnlineEvaluator IAM permissions and note off-path trace sampling',
+        onRuntime
+          ? 'Online Monitors sample traces asynchronously about every 10 minutes using the project-level service agent (P4SA). Restrict OnlineEvaluator IAM creation to admins.'
+          : 'Online Monitors sample OpenTelemetry gen_ai.* traces off-path via project-level service agent (P4SA). Console monitor selection targets Agent Runtime; restrict OnlineEvaluator IAM to admins.',
+        [
+          'eval-online-what',
+          'eval-online-loop',
+          'eval-online-privilege',
+          'eval-alerts-source',
+          ...(onRuntime ? [] : /** @type {SourceId[]} */ (['c-eval-online-non-runtime'])),
+        ],
+        'telemetry',
+        'eval',
+      );
+    }
+  }
+
+  for (const pid of PILLAR_IDS) {
+    const rec = pillars[pid];
+    if (rec.verdict !== 'recommended' || rec.selectedOption.available) continue;
+    if (checks.some((c) => c.level === 'error' && c.pillar === pid)) continue;
+    const ovKey = pillarOverrideKey(pid);
+    const reason = rec.selectedOption.unavailableReason ?? 'This choice cannot be used with the current host, region, or Preview settings.';
+    const label = expandShortNameAcronyms(rec.selectedOption.shortName);
     add(
       'error',
-      'rag-engine-no-residency-error',
-      'RAG Engine does not support Data Residency or Access Transparency',
-      'Vertex AI Retrieval-Augmented Generation (RAG) Engine excludes Data Residency and Access Transparency (AXT). Choose Agent Search or a bring-your-own vector store for regional residency.',
-      ['rag-security-controls', 'rag-search-locations'],
+      `unavailable-override:${pid}:${rec.selectedOption.id}`,
+      `Selected ${PILLAR_SHORT_LABEL[pid]} choice is not available here`,
+      `${label} is blocked by your current configuration. ${reason}`,
+      rec.selectedOption.sources.length ? rec.selectedOption.sources : rec.sources,
       undefined,
-      'tools',
-      [
-        { label: 'Use Agent Search (us/eu residency)', patch: { ragMode: 'vertex-ai-search' } },
-        { label: 'Use BYO Vector Store (AlloyDB / Spanner)', patch: { ragMode: 'byo-vector' } },
-      ],
-    );
-  }
-
-  if (inputs.ragMode === 'rag-engine' && !['europe-west3', 'europe-west4'].includes(inputs.region)) {
-    const allowlistRegions = ['us-central1', 'us-east1', 'us-east4', 'europe-west1'];
-    const isAllowlist = allowlistRegions.includes(inputs.region);
-    add(
-      'warn',
-      'rag-engine-region-allowlist',
-      isAllowlist ? `RAG Engine requires allowlist approval in ${inputs.region}` : `RAG Engine is Preview in ${inputs.region}`,
-      isAllowlist
-        ? `New projects need allowlist access for Retrieval-Augmented Generation (RAG) Engine in ${inputs.region}. Switch to europe-west4 for GA without an allowlist.`
-        : `Retrieval-Augmented Generation (RAG) Engine is generally available without an allowlist in europe-west3 and europe-west4.`,
-      ['rag-regions-allowlist', 'rag-overview'],
-      undefined,
-      'tools',
-      [{ label: 'Move to europe-west4 (GA, no allowlist)', patch: { region: 'europe-west4' } }],
-    );
-  }
-
-  if (
-    inputs.ragMode !== 'none' &&
-    inputs.ragMode !== 'google-search' &&
-    (inputs.sensitivity === 'personal' || inputs.sensitivity === 'regulated' || inputs.creds === 'user' || inputs.idpStack === 'byo-idp')
-  ) {
-    add(
-      'warn',
-      'rag-acl-confused-deputy',
-      'Enforce document access controls in Search and RAG to avoid data leaks',
-      'Without per-user Access Control List (ACL) or row-level filtering, Retrieval-Augmented Generation (RAG) can leak restricted documents across callers. Agent Search data source access control is Preview.',
-      ['rag-search-acl', 'rag-byo-alloydb-pgvector', 'rag-byo-spanner-vector'],
-      undefined,
-      'tools',
-    );
-  }
-
-  if (inputs.ragMode === 'google-search' && (inputs.googleData || inputs.sensitivity === 'personal' || inputs.sensitivity === 'regulated')) {
-    add(
-      'warn',
-      'google-search-no-private-data',
-      'Grounding with Google Search covers public web pages only',
-      'Grounding with Google Search never indexes private Google Cloud buckets, BigQuery tables, or internal records. Switch to Agent Search or Retrieval-Augmented Generation (RAG) Engine for private corpora.',
-      ['rag-search-google-grounding', 'rag-search-grounding'],
-      undefined,
-      'tools',
-      [
-        { label: 'Switch to Agent Search', patch: { ragMode: 'vertex-ai-search' } },
-        { label: 'Switch to Retrieval-Augmented Generation (RAG) Engine', patch: { ragMode: 'rag-engine' } },
-      ],
+      pid,
+      ovKey ? [{ label: `Use automatic ${PILLAR_SHORT_LABEL[pid]} (#1)`, patch: { [ovKey]: 'auto' } }] : [],
     );
   }
 
   return checks.map((check, i) => ({ check, i })).sort((a, b) => LEVEL_ORDER[a.check.level] - LEVEL_ORDER[b.check.level] || a.i - b.i).map(({ check }) => check);
+}
+
+/** @param {string} text */
+function expandShortNameAcronyms(text) {
+  return text
+    .replace(/\s*\(SPIFFE\)/g, '')
+    .replace(/\bMCP\b/g, 'tool servers (MCP)')
+    .replace(/\bA2A\b/g, 'agent-to-agent (A2A)')
+    .replace(/\bALB\b/g, 'Application Load Balancer (ALB)')
+    .replace(/\bSWP\b/g, 'Secure Web Proxy (SWP)')
+    .replace(/\bOTLP\b/g, 'OpenTelemetry Protocol (OTLP)')
+    .replace(/\bHCV\b/g, 'HashiCorp Vault (HCV)')
+    .replace(/\bCMEK\b/g, 'Customer-Managed Key (CMEK)')
+    .replace(/\bEKM\b/g, 'External Key Manager (EKM)');
 }
 
 /** @type {Record<PillarId, string>} */

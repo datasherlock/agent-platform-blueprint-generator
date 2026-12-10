@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { DEFAULT_INPUTS, FIELDS, PART_IDS, PILLAR_IDS, sanitize } from '../js/fields.js';
 import { evaluate } from '../js/model.js';
-import { APP_NAME, PART_NAMES, PILLAR_NAMES } from '../js/names.js';
+import { PART_NAMES, PILLAR_NAMES } from '../js/names.js';
 import { SOURCES } from '../js/sources.js';
 import { EXAMPLES, exampleInputs } from '../js/examples.js';
 import { TERMS, splitTerms, termFor } from '../js/glossary.js';
@@ -92,7 +92,7 @@ function sweep() {
   all.push(inputs({ mcpServers: 0, otherAgents: 0, apis: 0, googleData: false }));
   all.push(inputs({ criticality: 'tier1', host: 'cloudrun', multiRegion: 'auto', vpcsc: true, encryption: 'ekm', dataResidency: true }));
   all.push(inputs({ criticality: 'tier2', host: 'gke', multiRegion: 'multi', enableGovernance: true, sandbox: true }));
-  all.push(inputs({ secretsStack: 'hashicorp-vault', idpStack: 'byo-idp', siemStack: 'byo-siem' }));
+  all.push(inputs({ secretsStack: 'hashicorp-vault', idpStack: 'byo-idp', siemStack: 'byo-siem', evalStack: 'hybrid-eval', ragMode: 'byo-vector-external' }));
   return all;
 }
 
@@ -118,6 +118,8 @@ test('sentence: the defaults and archetypes read cleanly', () => {
     assert.ok(text.length > 40 && !text.includes('undefined'), example.id);
     assert.ok(!text.includes('\u2014'), example.id);
   }
+  assert.ok(sentenceText(inputs({ authzModel: 'user-obo' })).includes('using user On-Behalf-Of permissions.'));
+  assert.ok(sentenceText(inputs({ authzModel: 'hitl-policy', actions: 'write' })).includes('with Human-in-the-Loop (HITL) approval.'));
 });
 
 test('sentence: seven pieces in order, and destinations handle singular, plural, sandbox, and user sign-in', () => {
@@ -141,8 +143,11 @@ test('sentence: seven pieces in order, and destinations handle singular, plural,
   assert.equal(reaches({ mcpServers: 2, googleData: true }), '2 tool servers and Google Cloud data');
   assert.equal(reaches({ sandbox: true }), 'an isolated sandbox');
   assert.equal(reaches({ ragMode: 'vertex-ai-search' }), 'Agent Search grounding');
+  assert.equal(reaches({ ragMode: 'byo-vector-external' }), 'an external vector database');
   assert.equal(reaches({ modelMode: 'external-llm' }), 'an outside AI model');
   assert.equal(reaches({ creds: 'user' }), 'only its Gemini model, signing in as the user');
+  assert.equal(reaches({ mcpServers: 1, toolAccess: 'apigee-proxy' }), '1 tool server via Apigee proxy');
+  assert.equal(reaches({ mcpServers: 1, toolAccess: 'apigee-checks' }), '1 tool server checked by Apigee');
 });
 
 // ---------- headline, status line (Posture Strip), tab title ----------
@@ -163,6 +168,27 @@ test('headline: counts recommended and deferred pillars out of 10, plus host, mo
   }
   const done = headline(evaluated({ have: ['gatewayOut'] }));
   assert.ok(done.stepsLeft < headline(evaluated()).stepsLeft, 'a part already set up leaves fewer steps');
+
+  // Resolved memory and blocked count in headline & planSummary (v3.6 / v3.6.1).
+  const promotedEval = evaluated({
+    host: 'runtime',
+    criticality: 'tier1',
+    encryption: 'ekm',
+    memoryMode: 'memory-bank',
+    vpcsc: true,
+    dataResidency: true,
+  });
+  assert.equal(headline(promotedEval).memory, 'Multi-region Spanner/Firestore');
+
+  const blockedEval = evaluated({
+    modelMode: 'gemini-global',
+    dataResidency: true,
+  });
+  const blockedHeadline = headline(blockedEval);
+  assert.ok(blockedHeadline.blocked >= 1);
+  assert.ok(blockedHeadline.label.includes('blocked'));
+  const summaryText = planSummary(blockedEval, 'https://example.org/#x');
+  assert.ok(summaryText.includes('Blocked ('));
 });
 
 test('status line (Posture Strip): includes RPO/RTO, Verified SLA, Checks, and Steps with valid v3 tabs', () => {
@@ -199,7 +225,7 @@ test('tab title', () => {
     const { recommended, stepsLeft } = headline(evaluation);
     assert.equal(
       tabTitle(evaluation),
-      `${recommended} of 10 pillars recommended, ${stepsLeft} ${stepsLeft === 1 ? 'step' : 'steps'} \u00b7 ${APP_NAME}`,
+      `${recommended} of 10 pillars recommended, ${stepsLeft} ${stepsLeft === 1 ? 'step' : 'steps'} \u00b7 Gemini Agent Blueprints`,
     );
   }
 });
@@ -262,9 +288,9 @@ test('copy summary: three lines with 10 pillars, blueprint RPO/RTO, and URL', ()
 
 // ---------- glossary ----------
 
-test('glossary: 69 terms (v1 + v2 + v3), plain definitions, valid sources, copy rules', () => {
-  assert.equal(TERMS.length, 69);
-  assert.equal(new Set(TERMS.map((term) => term.id)).size, 69);
+test('glossary: 77 terms (v1 + v2 + v3), plain definitions, valid sources, copy rules', () => {
+  assert.equal(TERMS.length, 77);
+  assert.equal(new Set(TERMS.map((term) => term.id)).size, 77);
   for (const id of [
     'spiffe',
     'iap',
@@ -303,11 +329,19 @@ test('glossary: 69 terms (v1 + v2 + v3), plain definitions, valid sources, copy 
     'agent-search',
     'rag-engine',
     'byo-vector',
+    'byo-vector-external',
+    'ragas-deepeval',
     'axt',
     'acl',
     'agent-garden',
     'agents-cli',
     'geap-topology',
+    'rbac',
+    'obo',
+    'authn-authz',
+    'mcp-discovery-proxy',
+    'apigee-extproc',
+    'parse-payload',
   ]) {
     assert.ok(termFor(id), `missing term ${id}`);
   }

@@ -21,6 +21,9 @@
  * @typedef {import('./types.js').SecretsStack} SecretsStack
  * @typedef {import('./types.js').IdpStack} IdpStack
  * @typedef {import('./types.js').SiemStack} SiemStack
+ * @typedef {import('./types.js').EvalStack} EvalStack
+ * @typedef {import('./types.js').AuthzModel} AuthzModel
+ * @typedef {import('./types.js').ToolAccess} ToolAccess
  * @typedef {import('./types.js').PartId} PartId
  * @typedef {import('./types.js').Host} Host
  * @typedef {import('./types.js').Framework} Framework
@@ -35,7 +38,7 @@
  * @typedef {import('./types.js').SourceId} SourceId
  */
 
-export const APP_NAME = 'Agent Control Plane Planner';
+export const APP_NAME = 'Gemini Agent Blueprints';
 
 /** The product, named in full once (bar subtitle and About), then by the short form. */
 export const PLATFORM_NAME = 'Gemini Enterprise Agent Platform';
@@ -239,10 +242,10 @@ export const COMPONENT_INFO = {
     id: 'apigee-edge',
     pillar: 'gateway',
     title: 'Apigee API & AI Gateway',
-    product: 'Apigee (Boundary / Hybrid)',
-    role: 'Enforces Large Language Model (LLM) token budgets and proxy policies',
-    summary: 'Provides API management, Large Language Model (LLM) token quotas, Model Armor policy enforcement, and multi-region traffic routing.',
-    sources: ['alt-gw-apigee-frontend-or-alb', 'alt-gw-apigee-extproc', 'ha-apigee-sla', 'alt-gw-apigee-token-quota'],
+    product: 'Apigee (Proxy / Extension)',
+    role: 'Enforces Large Language Model (LLM) token budgets, tool proxy access, and out-of-band policy checks',
+    summary: 'Provides an in-path tool and API proxy, boundary API management, or out-of-band policy checks with Large Language Model (LLM) token quotas.',
+    sources: ['alt-gw-apigee-frontend-or-alb', 'alt-gw-apigee-extproc', 'apigee-mcp-discovery-proxy', 'ha-apigee-sla', 'alt-gw-apigee-token-quota'],
   },
   'cloudrun-facade': {
     id: 'cloudrun-facade',
@@ -250,8 +253,8 @@ export const COMPONENT_INFO = {
     title: 'Cloud Run Routing Facade',
     product: 'Cloud Run (Customer-Engineered DR)',
     role: 'Routes global failover across regional Agent Runtime deployments',
-    summary: 'Provides a 99.95% Service Level Agreement (SLA) stateless Backend for Frontend (BFF) that fails over across dual regional Agent Runtime stacks.',
-    sources: ['ha-run-sla', 'c-rt-no-dr-docs', 'c-blueprint-rpo-rto'],
+    summary: 'Provides a 99.95% Service Level Agreement (SLA) stateless Backend for Frontend (BFF) across two regional services behind Serverless Network Endpoint Group (NEG) backends.',
+    sources: ['ha-run-sla', 'ha-run-multiregion-purpose', 'ha-alb-serverless-neg', 'c-rt-no-dr-docs', 'c-blueprint-rpo-rto'],
   },
   'gateway-in': {
     id: 'gateway-in',
@@ -373,11 +376,11 @@ export const COMPONENT_INFO = {
   'spanner-dr': {
     id: 'spanner-dr',
     pillar: 'memory',
-    title: 'External Multi-Region State',
+    title: 'External Durable State',
     product: 'Cloud Spanner / Firestore',
-    role: 'Provides >=99.999% multi-region state replication for Disaster Recovery (DR)',
-    summary: 'Stores durable session checkpoints outside single-region Agent Runtime so active-active or standby regions recover state rapidly.',
-    sources: ['ha-spanner-sla', 'ha-firestore-sla', 'c-rt-no-dr-docs'],
+    role: 'Provides >=99.999% US/EU multi-region or >=99.99% regional state replication for Disaster Recovery (DR)',
+    summary: 'Separates ADK FirestoreSessionService session persistence from transactional Cloud Spanner business state (>=99.999% US/EU multi-region or >=99.99% regional Service Level Agreement (SLA)).',
+    sources: ['ha-spanner-sla', 'ha-firestore-sla', 'ses-firestore-adk', 'c-rt-no-dr-docs'],
   },
   'rag-grounding': {
     id: 'rag-grounding',
@@ -385,8 +388,8 @@ export const COMPONENT_INFO = {
     title: 'Search & RAG Grounding',
     product: 'Agent Search / RAG Engine / Vector DB',
     role: 'Enterprise search & RAG data',
-    summary: 'Grounds responses via Agent Search, Vertex AI Retrieval-Augmented Generation (RAG) Engine, Google Search, or AlloyDB and Cloud Spanner vectors.',
-    sources: ['rag-overview', 'rag-search-rename', 'rag-search-grounding', 'rag-search-sla', 'rag-byo-alloydb-scann'],
+    summary: 'Grounds responses via Agent Search, Vertex AI Retrieval-Augmented Generation (RAG) Engine, Google Search, Google Cloud vectors, or external vector stores.',
+    sources: ['rag-overview', 'rag-search-rename', 'rag-search-grounding', 'rag-search-sla', 'rag-byo-alloydb-scann', 'c-ext-vector-egress'],
   },
   'tools-mcp': {
     id: 'tools-mcp',
@@ -455,10 +458,10 @@ export const COMPONENT_INFO = {
     id: 'eval-engine',
     pillar: 'eval',
     title: 'Agent Evaluation Engine',
-    product: 'Vertex AI Agent Evaluation (client.evals)',
+    product: 'Vertex AI Agent Eval / RAGAS / DeepEval',
     role: 'Runs offline and online evaluations',
-    summary: 'Evaluates trajectory quality, safety, and tool accuracy offline before release and continuously on live production traces.',
-    sources: ['eval-purpose', 'eval-offline-what', 'eval-online-what', 'alt-eval-genai-client', 'eval-online-needs-trace'],
+    summary: 'Evaluates trajectory quality, Retrieval-Augmented Generation (RAG) faithfulness, and safety offline in CI/CD and continuously on live production traces.',
+    sources: ['eval-purpose', 'eval-offline-what', 'eval-online-what', 'alt-eval-genai-client', 'eval-online-needs-trace', 'c-eval-oss', 'c-eval-hybrid'],
   },
   'cloud-trace-log': {
     id: 'cloud-trace-log',
@@ -549,14 +552,15 @@ export const RAG_MODE_NAMES = {
   'vertex-ai-search': 'Agent Search (Vertex AI Search + ACLs)',
   'rag-engine': 'Vertex AI RAG Engine (RagManagedDb)',
   'google-search': 'Grounding with Google Search (Web)',
-  'byo-vector': 'BYO Vector DB (AlloyDB / Spanner / pgvector)',
+  'byo-vector': 'BYO Vector DB in GCP (AlloyDB / Cloud SQL / Spanner)',
+  'byo-vector-external': 'External Vector DB (Pinecone / Weaviate / Qdrant / Atlas)',
 };
 
 /** @type {Readonly<Record<EvalMode, string>>} */
 export const EVAL_MODE_NAMES = {
   manual: 'Manual spot-checks only',
   offline: 'Offline CI/CD Evaluations',
-  'online-offline': 'Offline CI/CD + Online Trace Monitors',
+  'online-offline': 'Continuous Online Trace Eval + CI/CD',
 };
 
 /** @type {Readonly<Record<EncryptionMode, string>>} */
@@ -582,6 +586,13 @@ export const IDP_STACK_NAMES = {
 export const SIEM_STACK_NAMES = {
   'cloud-native': 'Cloud Trace & Cloud Logging',
   'byo-siem': 'Datadog / Splunk SIEM + OTel',
+};
+
+/** @type {Readonly<Record<EvalStack, string>>} */
+export const EVAL_STACK_NAMES = {
+  'gcp-native': 'Vertex AI Agent Evaluation (GCP Native)',
+  'byo-oss-eval': 'Open-Source Evals (RAGAS / DeepEval / Promptfoo)',
+  'hybrid-eval': 'Hybrid (Vertex AI Agent Eval + RAGAS / DeepEval)',
 };
 
 /** @type {Readonly<Record<PillarVerdict, string>>} */
@@ -749,6 +760,20 @@ export const ACTION_NAMES = { read: 'only reads', write: 'can change things' };
 /** @type {Readonly<Record<'none'|'own'|'user', string>>} */
 export const CREDS_NAMES = { none: 'none needed', own: 'with its own keys', user: 'as the person who asked' };
 
+/** @type {Readonly<Record<AuthzModel, string>>} */
+export const AUTHZ_MODEL_NAMES = {
+  'agent-rbac': 'Agent-level RBAC (Least-Privilege IAM / UAP)',
+  'user-obo': 'User-delegated On-Behalf-Of (OBO & Document ACLs)',
+  'hitl-policy': 'Policy-gated + Human-in-the-Loop (HITL) Approval',
+};
+
+/** @type {Readonly<Record<ToolAccess, string>>} */
+export const TOOL_ACCESS_NAMES = {
+  direct: 'Direct via egress gateway',
+  'apigee-proxy': 'Via Apigee API gateway (no direct access)',
+  'apigee-checks': 'Direct via egress gateway + Apigee policy checks',
+};
+
 /** @type {Readonly<Record<'auto'|'on'|'off', string>>} */
 export const OVERRIDE_NAMES = { auto: 'Automatic', on: 'Include', off: 'Leave out' };
 
@@ -808,6 +833,7 @@ export const DEST_NODES = {
   agent: 'dest:a2a',
   api: 'dest:api',
   google: 'dest:data',
+  'ext-rag': 'rag-grounding',
   platform: 'dest:data',
   blocked: 'model-endpoint',
 };

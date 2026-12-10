@@ -5,7 +5,6 @@
  */
 import {
   ACTION_NAMES,
-  APP_NAME,
   CRITICALITY_SHORT,
   ENCRYPTION_NAMES,
   FRAMEWORK_SHORT,
@@ -78,7 +77,8 @@ const RAG_SHORT = {
   'vertex-ai-search': 'Agent Search',
   'rag-engine': 'RAG Engine',
   'google-search': 'Google Search',
-  'byo-vector': 'BYO Vector',
+  'byo-vector': 'GCP Vector DB',
+  'byo-vector-external': 'External Vector DB',
 };
 
 /** Plain destinations phrasing for Search & RAG modes. @type {Readonly<Record<RagMode, string>>} */
@@ -87,7 +87,25 @@ const RAG_DEST_TEXT = {
   'vertex-ai-search': 'Agent Search grounding',
   'rag-engine': 'RAG Engine corpora',
   'google-search': 'Google Search grounding',
-  'byo-vector': 'a BYO vector database',
+  'byo-vector': 'a Google Cloud vector database',
+  'byo-vector-external': 'an external vector database',
+};
+
+/** Maps resolved memory option IDs back to compact headline labels. @type {Readonly<Record<string, string>>} */
+const RESOLVED_MEMORY_SHORT = {
+  'mem-stateless': 'Stateless',
+  'mem-sessions': 'Sessions',
+  'mem-memory-bank': 'Memory Bank',
+  'mem-external-spanner': 'Multi-region Spanner/Firestore',
+};
+
+/** Maps resolved model option IDs back to compact headline labels. @type {Readonly<Record<string, string>>} */
+const RESOLVED_MODEL_SHORT = {
+  'mod-regional-payg': 'Gemini Regional',
+  'mod-provisioned-throughput': 'Gemini PT',
+  'mod-global-endpoint': 'Gemini Global',
+  'mod-garden-3p': 'Model Garden MaaS',
+  'mod-external-llm': 'External LLM',
 };
 
 /** The seven worked derivation steps covering all 10 pillars (SPEC-v3 section 7.1). */
@@ -185,7 +203,13 @@ export function destinationsText(inputs) {
   if (inputs.modelMode === 'external-llm') items.push('an outside AI model');
   else if (inputs.modelMode === 'model-garden-3p') items.push('a Model Garden partner model');
   const reached = items.length > 0 ? joinList(items) : 'only its Gemini model';
-  return inputs.creds === 'user' ? `${reached}, signing in as the user` : reached;
+  const accessNote =
+    inputs.toolAccess === 'apigee-proxy'
+      ? ' via Apigee proxy'
+      : inputs.toolAccess === 'apigee-checks'
+        ? ' checked by Apigee'
+        : '';
+  return `${reached}${accessNote}${inputs.creds === 'user' ? ', signing in as the user' : ''}`;
 }
 
 /**
@@ -196,7 +220,13 @@ export function actionsText(inputs) {
   const does = ACTION_NAMES[inputs.actions];
   const content = inputs.untrusted ? ' and reads outside content' : '';
   const rules = inputs.enableGovernance ? ' with action rules' : '';
-  return `${does}${content}${rules}`;
+  const authz =
+    inputs.authzModel === 'user-obo'
+      ? ' using user On-Behalf-Of permissions'
+      : inputs.authzModel === 'hitl-policy'
+        ? ' with Human-in-the-Loop (HITL) approval'
+        : '';
+  return `${does}${content}${rules}${authz}`;
 }
 
 /**
@@ -237,24 +267,34 @@ export function sentenceText(inputs) {
 
 /**
  * Headline posture across all 10 pillars, host, model mode, memory state, Search & RAG, and blueprint RPO/RTO.
+ * Reflects resolved pillar selections and surfaces blocked (conflict) counts separately from available recommendations.
  * @param {Evaluation} evaluation
- * @returns {{ recommended: number, deferred: number, of: 10, stepsLeft: number, rpoTarget: string, rtoTarget: string, host: string, model: string, memory: string, rag: string, label: string }}
+ * @returns {{ recommended: number, deferred: number, blocked: number, of: 10, stepsLeft: number, rpoTarget: string, rtoTarget: string, host: string, model: string, memory: string, rag: string, label: string }}
  */
 export function headline(evaluation) {
   const order = evaluation.pillarOrder ?? PILLAR_IDS;
   const recommended = order.filter((id) => evaluation.pillars[id].verdict === 'recommended').length;
+  const blocked = order.filter(
+    (id) => evaluation.pillars[id].verdict === 'recommended' && !evaluation.pillars[id].selectedOption.available,
+  ).length;
   const deferred = order.length - recommended;
-  const { inputs, resilience, steps } = evaluation;
+  const { inputs, pillars, resilience, steps } = evaluation;
   const { rpoTarget, rtoTarget } = resilience;
   const stepsLeft = steps.filter((step) => !step.done).length;
   const host = hostShort(inputs.host);
-  const model = MODEL_SHORT[inputs.modelMode];
-  const memory = MEMORY_SHORT[inputs.memoryMode];
+  const model = RESOLVED_MODEL_SHORT[pillars.model.selectedOption.id] ?? MODEL_SHORT[inputs.modelMode];
+  const memory =
+    pillars.memory.verdict === 'defer'
+      ? 'Stateless'
+      : RESOLVED_MEMORY_SHORT[pillars.memory.selectedOption.id] ?? MEMORY_SHORT[inputs.memoryMode];
   const rag = RAG_SHORT[inputs.ragMode];
   const ragSegment = inputs.ragMode !== 'none' ? ` · ${rag}` : '';
+  const pillarCountLabel =
+    blocked > 0 ? `${recommended - blocked} of 10 pillars (${blocked} blocked)` : `${recommended} of 10 pillars`;
   return {
     recommended,
     deferred,
+    blocked,
     of: 10,
     stepsLeft,
     rpoTarget,
@@ -263,7 +303,7 @@ export function headline(evaluation) {
     model,
     memory,
     rag,
-    label: `${recommended} of 10 pillars · ${host} · ${model} · ${memory}${ragSegment} · RPO ${rpoTarget} / RTO ${rtoTarget} (non-SLA)`,
+    label: `${pillarCountLabel} · ${host} · ${model} · ${memory}${ragSegment} · RPO ${rpoTarget} / RTO ${rtoTarget} (non-SLA)`,
   };
 }
 
@@ -388,7 +428,7 @@ function identityAndIdp(evaluation) {
     detail: `${firstSentence(idRec.selectedOption.summary)}${byoNote}`,
     pillars: ['identity'],
     parts: ['identity'],
-    inputs: ['host', 'framework', 'idpStack', 'callers'],
+    inputs: ['host', 'framework', 'idpStack', 'callers', 'authzModel'],
     sources: unique(idRec.sources),
   };
 }
@@ -429,7 +469,7 @@ function gatewayAndGuardrails(evaluation) {
     detail: `${gwSummary} ${guardSummary}`,
     pillars: ['gateway', 'guardrails'],
     parts: ['gatewayIn', 'gatewayOut', 'access', 'armor', 'governance'],
-    inputs: ['sensitivity', 'untrusted', 'actions', 'enableGovernance', 'vpcsc', 'privateDest'],
+    inputs: ['sensitivity', 'untrusted', 'actions', 'authzModel', 'enableGovernance', 'vpcsc', 'privateDest', 'toolAccess'],
     sources: unique([...gw.sources, ...guard.sources]),
   };
 }
@@ -470,7 +510,7 @@ function toolsSandboxAndEvals(evaluation) {
     detail: `${toolsSummary} ${firstSentence(ev.selectedOption.summary)}`,
     pillars: ['tools', 'eval'],
     parts: ['registry', 'telemetry'],
-    inputs: ['ragMode', 'mcpServers', 'otherAgents', 'apis', 'googleData', 'sandbox', 'evalMode', 'siemStack', 'framework'],
+    inputs: ['ragMode', 'mcpServers', 'otherAgents', 'apis', 'toolAccess', 'googleData', 'sandbox', 'evalMode', 'evalStack', 'siemStack', 'framework'],
     sources: unique([...tools.sources, ...ev.sources]),
   };
 }
@@ -502,7 +542,7 @@ export const derivation = derivationSteps;
  */
 export function tabTitle(evaluation) {
   const { recommended, stepsLeft } = headline(evaluation);
-  return `${recommended} of 10 pillars recommended, ${plural(stepsLeft, 'step')} \u00b7 ${APP_NAME}`;
+  return `${recommended} of 10 pillars recommended, ${plural(stepsLeft, 'step')} \u00b7 Gemini Agent Blueprints`;
 }
 
 /** Alias kept so callers referencing `pageTitle` work identically. */
@@ -536,13 +576,22 @@ function concerns(evaluation) {
 export function planSummary(evaluation, url) {
   const { inputs, pillars, resilience } = evaluation;
   const order = evaluation.pillarOrder ?? PILLAR_IDS;
-  const active = order
+  const active = order.filter((id) => pillars[id].verdict === 'recommended' && pillars[id].selectedOption.available);
+  const blocked = order.filter((id) => pillars[id].verdict === 'recommended' && !pillars[id].selectedOption.available);
+  const items = order
     .filter((id) => pillars[id].verdict === 'recommended')
-    .map((id) => `${PILLAR_NAMES[id].short}: ${pillars[id].selectedOption.shortName}`);
-  const summary = active.length > 0 ? `: ${joinList(active)}` : '';
+    .map((id) => {
+      const opt = pillars[id].selectedOption;
+      return opt.available ? `${PILLAR_NAMES[id].short}: ${opt.shortName}` : `${PILLAR_NAMES[id].short}: Blocked (${opt.shortName})`;
+    });
+  const summary = items.length > 0 ? `: ${joinList(items)}` : '';
+  const countText =
+    blocked.length > 0
+      ? `${active.length} of 10 pillars recommended (${blocked.length} blocked)`
+      : `${active.length} of 10 pillars recommended`;
   return [
     sentenceText(inputs),
-    `${active.length} of 10 pillars recommended${summary}. Blueprint RPO ${resilience.rpoTarget} / RTO ${resilience.rtoTarget} (non-SLA). ${concerns(evaluation)}`,
+    `${countText}${summary}. Blueprint RPO ${resilience.rpoTarget} / RTO ${resilience.rtoTarget} (non-SLA). ${concerns(evaluation)}`,
     url,
   ].join('\n');
 }

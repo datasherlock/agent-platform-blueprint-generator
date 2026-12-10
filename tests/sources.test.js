@@ -15,8 +15,8 @@ import { sweep } from './sweep.js';
 const root = fileURLToPath(new URL('..', import.meta.url));
 const rows = new Map(parseFacts(readFileSync(FACTS_MD, 'utf8')).map((fact) => [fact.id, fact]));
 
-test('the fact tables of docs/FACTS.md parse: 1889 facts including V2 and V3/V3.3 Addenda', () => {
-  assert.equal(rows.size, 1889);
+test('the fact tables of docs/FACTS.md parse: 1932 facts including V2 and V3/V3.10 Addenda', () => {
+  assert.equal(rows.size, 1932);
   assert.deepEqual(splitRow('| `a` | x \\| y | z |'), ['`a`', 'x | y', 'z']);
   assert.ok(rows.has('ha-run-sla'));
   assert.ok(rows.has('alt-obs-otlp-url'));
@@ -35,7 +35,7 @@ test('every entry of js/facts.js matches its row in docs/FACTS.md word for word 
 });
 
 test('every doc source has a quote, a claim, an https page and a launch stage; all were checked on CHECKED_ON', () => {
-  assert.equal(CHECKED_ON, '2026-12-08');
+  assert.equal(CHECKED_ON, '2026-12-09');
   for (const [id, source] of Object.entries(SOURCES)) {
     assert.equal(source.id, id);
     if (source.kind === 'none') {
@@ -97,6 +97,7 @@ function shownIds() {
       for (const cover of Object.values(row.covers)) add(cover.sources);
     }
     for (const check of checks) add(check.sources);
+    for (const scope of Object.values(plan.scopes)) add(scope.sources);
     for (const step of steps) {
       add(step.sources);
       for (const command of step.commands) add(command.sources);
@@ -109,7 +110,7 @@ test('every source a sweep of plans shows exists', () => {
   for (const id of shownIds()) assert.ok(SOURCES[id], `unknown source on screen: ${id}`);
 });
 
-test('all 22 conventions exist, are valid, and core conventions are cited on screen', () => {
+test('all 32 conventions exist, are valid, and core conventions are cited on screen', () => {
   const shown = shownIds();
   const ids = Object.keys(CONVENTIONS);
   assert.deepEqual(ids, [
@@ -117,6 +118,9 @@ test('all 22 conventions exist, are valid, and core conventions are cited on scr
     'c-blueprint-rpo-rto', 'c-rt-no-dr-docs', 'c-defer-tier3', 'c-defer-no-tools',
     'c-landing-zone', 'c-compliance-controls', 'c-finops-controls', 'c-sdlc-gates', 'c-hitl-write', 'c-day2-ops', 'c-portability',
     'c-byo-hcv', 'c-defer-stateless', 'c-model-pt-guidance', 'c-eval-ci-gate', 'c-cloudrun-mcp-sa-impersonation',
+    'c-ext-vector-egress', 'c-eval-oss', 'c-eval-hybrid', 'c-eval-oss-online-gap',
+    'c-authz-obo-acl', 'c-authz-hitl-code', 'c-eval-online-non-runtime', 'c-facade-downstream-health',
+    'c-apigee-backend-only', 'c-apigee-obo-passthrough',
   ]);
   const exportOnly = new Set(['c-trying', 'c-landing-zone', 'c-compliance-controls', 'c-sdlc-gates', 'c-day2-ops', 'c-portability']);
   for (const id of ids) {
@@ -128,4 +132,18 @@ test('all 22 conventions exist, are valid, and core conventions are cited on scr
   for (const id of ids.slice(6, 10)) {
     assert.ok(spec.includes(CONVENTIONS[id]?.note ?? ''), `${id} mismatch with SPEC-v2.md`);
   }
+});
+
+test('no js/*.js outside facts.js / engine.js STATE_STORE_CONFIGS hardcodes Firestore or Spanner config names (nam*/eur*)', () => {
+  const hits = [];
+  for (const name of readdirSync(`${root}js`)) {
+    if (!name.endsWith('.js') || name === 'facts.js') continue;
+    let text = readFileSync(`${root}js/${name}`, 'utf8');
+    if (name === 'engine.js') {
+      text = text.replace(/const STATE_STORE_CONFIGS = Object\.freeze\(\{[\s\S]*?\}\);/, '');
+    }
+    const matches = [...text.matchAll(/(?<![-\w])(?:nam|eur)\d+\b/gi)].map((m) => m[0]);
+    if (matches.length > 0) hits.push(`${name}: ${[...new Set(matches)].join(', ')}`);
+  }
+  assert.deepEqual(hits, [], `Hardcoded Spanner/Firestore config names belong ONLY in engine.js STATE_STORE_CONFIGS: ${hits.join(' | ')}`);
 });

@@ -13,7 +13,7 @@ import { CONVENTIONS } from './conventions.js';
  */
 
 /** The day the quotes were last read on their pages. */
-export const CHECKED_ON = '2026-12-08';
+export const CHECKED_ON = '2026-12-09';
 
 /** @type {Readonly<Record<SourceId, Source>>} */
 export const SOURCES = Object.freeze({ ...FACTS, ...CONVENTIONS });

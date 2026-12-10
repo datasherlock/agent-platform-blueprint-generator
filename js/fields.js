@@ -4,11 +4,13 @@
  */
 import {
   ACTION_NAMES,
+  AUTHZ_MODEL_NAMES,
   CALLER_NAMES,
   CREDS_NAMES,
   CRITICALITY_NAMES,
   ENCRYPTION_NAMES,
   EVAL_MODE_NAMES,
+  EVAL_STACK_NAMES,
   FRAMEWORK_NAMES,
   IDP_STACK_NAMES,
   MEMORY_MODE_NAMES,
@@ -22,6 +24,7 @@ import {
   SECRETS_STACK_NAMES,
   SENSITIVITY_NAMES,
   SIEM_STACK_NAMES,
+  TOOL_ACCESS_NAMES,
   capitalize,
   hostLabel,
 } from './names.js';
@@ -109,6 +112,7 @@ export const DEFAULT_INPUTS = Object.freeze({
   mcpServers: 2,
   otherAgents: 0,
   apis: 0,
+  toolAccess: 'direct',
   googleData: true,
   sandbox: false,
   privateDest: false,
@@ -120,13 +124,15 @@ export const DEFAULT_INPUTS = Object.freeze({
   encryption: 'google-managed',
   hipaa: false,
   dataResidency: false,
+  authzModel: 'agent-rbac',
   enableGovernance: false,
   allowPreview: true,
   secretsStack: 'gcp-native',
   idpStack: 'gcp-iam',
   siemStack: 'cloud-native',
-  project: 'my-project',
-  agent: 'my-agent',
+  evalStack: 'gcp-native',
+  project: '',
+  agent: '',
   ov_identity: 'auto',
   ov_secrets: 'auto',
   ov_gateway: 'auto',
@@ -207,7 +213,7 @@ const ORDINARY = [
     code: 'r',
     type: 'choice',
     label: 'Primary region',
-    help: 'Controls service availability and regional data residency.',
+    help: 'Controls service availability and regional data residency across 23 Agent Platform regions (Agent Identity is Preview in us-east7, us-west8, europe-west6, and europe-west8).',
     group: 'stack',
     choices: REGIONS.map((region) => ({ value: region, label: region })),
     sources: ['loc-residency', 'loc-features'],
@@ -238,20 +244,20 @@ const ORDINARY = [
     code: 'rag',
     type: 'choice',
     label: 'Search & RAG',
-    help: 'Retrieval-Augmented Generation (RAG) via Agent Search, RAG Engine, Google Search, or BYO database vectors.',
+    help: 'Retrieval-Augmented Generation (RAG) via Agent Search, RAG Engine, Google Search, GCP VPC vectors, or external third-party vector stores.',
     group: 'tools',
     choices: choicesFrom(RAG_MODE_NAMES),
-    sources: ['rag-overview', 'rag-search-rename', 'rag-search-acl', 'rag-byo-alloydb-scann'],
+    sources: ['rag-overview', 'rag-search-rename', 'rag-search-acl', 'rag-vector-db-choices', 'rag-byo-alloydb-scann', 'c-ext-vector-egress'],
   },
   {
     key: 'evalMode',
     code: 'ev',
     type: 'choice',
-    label: 'Agent evaluations',
-    help: 'Manual checks, offline CI/CD regressions, or continuous online trace evaluation.',
+    label: 'Offline & online trace evals',
+    help: 'Choose manual checks, CI/CD offline regressions, or continuous async Cloud Trace online monitoring.',
     group: 'tools',
     choices: choicesFrom(EVAL_MODE_NAMES),
-    sources: ['eval-kinds', 'eval-offline-what', 'eval-online-what'],
+    sources: ['eval-kinds', 'eval-offline-what', 'eval-online-what', 'eval-online-loop', 'eval-alerts-source'],
   },
   {
     key: 'mcpServers',
@@ -285,6 +291,17 @@ const ORDINARY = [
     min: 0,
     max: 50,
     sources: [],
+  },
+  {
+    key: 'toolAccess',
+    code: 'ta',
+    type: 'choice',
+    label: 'Tool & API access path',
+    help: 'Direct through the egress gateway, in-path through an Apigee proxy (no direct backend access), or egress gateway with Apigee policy checks (without forwarding).',
+    group: 'tools',
+    wide: true,
+    choices: choicesFrom(TOOL_ACCESS_NAMES),
+    sources: ['alt-gw-apigee-when', 'apigee-mcp-discovery-proxy', 'apigee-extproc-no-forward', 'apigee-extproc-policies-supported'],
   },
   {
     key: 'googleData',
@@ -392,6 +409,17 @@ const ORDINARY = [
     sources: ['loc-residency', 'mod-global-no-residency', 'mod-multiregion-residency'],
   },
   {
+    key: 'authzModel',
+    code: 'az',
+    type: 'choice',
+    label: 'Authorization model',
+    help: 'How tools, data, and actions authorize calls: agent Role-Based Access Control (RBAC), user On-Behalf-Of (OBO) delegation, or Human-in-the-Loop (HITL) approval.',
+    group: 'security',
+    wide: true,
+    choices: choicesFrom(AUTHZ_MODEL_NAMES),
+    sources: ['id-three-identities', 'uap-what', 'rag-search-acl', 'c-hitl-write'],
+  },
+  {
     key: 'enableGovernance',
     code: 'sg',
     type: 'boolean',
@@ -441,12 +469,23 @@ const ORDINARY = [
     sources: ['byo-siem-log-router', 'byo-siem-splunk', 'byo-siem-datadog'],
   },
   {
+    key: 'evalStack',
+    code: 'evs',
+    type: 'choice',
+    label: 'Evaluation stack',
+    help: 'Vertex AI Agent Evaluation, open-source Retrieval-Augmented Generation (RAG) suites (RAGAS, DeepEval, TruLens, Promptfoo), or Hybrid.',
+    group: 'byo',
+    choices: choicesFrom(EVAL_STACK_NAMES),
+    sources: ['eval-kinds', 'alt-eval-genai-client', 'c-eval-oss', 'c-eval-hybrid'],
+  },
+  {
     key: 'project',
     code: 'p',
     type: 'text',
     label: 'Project ID',
-    help: 'Used in generated commands.',
-    group: 'byo',
+    help: '6 to 30 lowercase letters, digits, or hyphens (start with a-z, end with a-z or 0-9).',
+    group: 'meta',
+    optional: true,
     pattern: '[a-z][a-z0-9-]{4,28}[a-z0-9]',
     sources: [],
   },
@@ -455,9 +494,10 @@ const ORDINARY = [
     code: 'n',
     type: 'text',
     label: 'Agent name',
-    help: 'Used in generated commands.',
-    group: 'byo',
-    pattern: '[a-z][a-z0-9-]{0,61}[a-z0-9]',
+    help: '2 to 43 lowercase letters, digits, or hyphens (start with a-z, end with a-z or 0-9).',
+    group: 'meta',
+    optional: true,
+    pattern: '[a-z][a-z0-9-]{0,41}[a-z0-9]',
     sources: [],
   },
 ];
@@ -486,7 +526,7 @@ const HAVE = {
   sources: ['gw-one-gateway-per-project-region'],
 };
 
-/** Thirty-nine fields: thirty-one ordinary workbench inputs, seven pillar overrides, `have`. Order is the URL hash order. */
+/** Forty-two fields: thirty-four ordinary workbench inputs, seven pillar overrides, `have`. Order is the URL hash order. */
 export const FIELDS = /** @type {readonly Field[]} */ (Object.freeze([...ORDINARY, ...OVERRIDES, HAVE]));
 
 /** @param {string} group */
@@ -499,7 +539,7 @@ export const GROUPS = /** @type {readonly { id: string, label: string, keys: Inp
     { id: 'stack', label: '2. Stack & Model', keys: keysOf('stack') },
     { id: 'tools', label: '3. Memory, RAG, Tools & Evals', keys: keysOf('tools') },
     { id: 'security', label: '4. Security, KMS & Compliance', keys: keysOf('security') },
-    { id: 'byo', label: '5. Customer BYO / 3P & Names', keys: keysOf('byo') },
+    { id: 'byo', label: '5. Customer BYO / 3P Stack', keys: keysOf('byo') },
     { id: 'choices', label: 'Pillar overrides', keys: keysOf('choices'), collapsed: true },
   ])
 );
@@ -542,6 +582,7 @@ export function coerce(field, raw) {
     }
     case 'text':
       if (typeof raw !== 'string') return undefined;
+      if (field.optional && raw === '') return '';
       return new RegExp(`^(?:${field.pattern ?? '.*'})$`).test(raw) ? raw : undefined;
     case 'parts': {
       const list = typeof raw === 'string' ? raw.split('.') : Array.isArray(raw) ? raw : undefined;
@@ -591,6 +632,7 @@ export function displayValue(field, inputs) {
       return labels.length ? labels.join(', ') : 'Nothing yet';
     }
     default:
+      if (field.type === 'text' && field.optional && value === '') return 'not set';
       return String(value);
   }
 }

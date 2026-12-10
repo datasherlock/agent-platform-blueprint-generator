@@ -13,12 +13,15 @@ const CRITICALITIES = /** @type {const} */ (['tier3', 'tier2', 'tier1']);
 const MULTI_REGIONS = /** @type {const} */ (['auto', 'single', 'multi']);
 const MODEL_MODES = /** @type {const} */ (['gemini-payg', 'gemini-pt', 'gemini-global', 'model-garden-3p', 'external-llm']);
 const MEMORY_MODES = /** @type {const} */ (['stateless', 'sessions', 'memory-bank', 'external-dr']);
-const RAG_MODES = /** @type {const} */ (['none', 'vertex-ai-search', 'rag-engine', 'google-search', 'byo-vector']);
+const RAG_MODES = /** @type {const} */ (['none', 'vertex-ai-search', 'rag-engine', 'google-search', 'byo-vector', 'byo-vector-external']);
 const EVAL_MODES = /** @type {const} */ (['manual', 'offline', 'online-offline']);
 const ENCRYPTIONS = /** @type {const} */ (['google-managed', 'cmek', 'ekm']);
 const SECRETS_STACKS = /** @type {const} */ (['gcp-native', 'hashicorp-vault']);
 const IDP_STACKS = /** @type {const} */ (['gcp-iam', 'byo-idp']);
 const SIEM_STACKS = /** @type {const} */ (['cloud-native', 'byo-siem']);
+const EVAL_STACKS = /** @type {const} */ (['gcp-native', 'byo-oss-eval', 'hybrid-eval']);
+const AUTHZ_MODELS = /** @type {const} */ (['agent-rbac', 'user-obo', 'hitl-policy']);
+const TOOL_ACCESSES = /** @type {const} */ (['direct', 'apigee-proxy', 'apigee-checks']);
 
 /** A small seeded generator, so the random sweep is the same on every run. @param {number} seed */
 export function seeded(seed) {
@@ -53,6 +56,7 @@ export function randomInputs(rnd) {
     mcpServers: small(),
     otherAgents: small(),
     apis: small(),
+    toolAccess: pick(TOOL_ACCESSES),
     googleData: rnd() < 0.5,
     sandbox: rnd() < 0.35,
     privateDest: rnd() < 0.3,
@@ -64,11 +68,13 @@ export function randomInputs(rnd) {
     encryption: pick(ENCRYPTIONS),
     hipaa: rnd() < 0.2,
     dataResidency: rnd() < 0.25,
+    authzModel: pick(AUTHZ_MODELS),
     enableGovernance: rnd() < 0.25,
     allowPreview: rnd() < 0.7,
     secretsStack: pick(SECRETS_STACKS),
     idpStack: pick(IDP_STACKS),
     siemStack: pick(SIEM_STACKS),
+    evalStack: pick(EVAL_STACKS),
     ov_identity: ov(),
     ov_secrets: ov(),
     ov_gateway: ov(),

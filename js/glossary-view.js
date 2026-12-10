@@ -72,7 +72,7 @@ export function dialogFrame(dialogEl, head, ...body) {
   dialogEl.setAttribute('aria-labelledby', head.titleId);
   dialogEl.replaceChildren(
     h(
-      'header',
+      'div',
       { class: 'dialog-head' },
       h('div', { class: 'dialog-head-text' }, title, note),
       h('button', { type: 'button', class: 'icon-button dialog-close', 'aria-label': 'Close', title: 'Close', onclick: () => dialogEl.close() }, icon('close')),

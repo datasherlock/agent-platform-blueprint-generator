@@ -9,12 +9,15 @@
  * @typedef {'public'|'internal'|'personal'|'regulated'} Sensitivity
  * @typedef {'gemini-payg'|'gemini-pt'|'gemini-global'|'model-garden-3p'|'external-llm'} ModelMode
  * @typedef {'stateless'|'sessions'|'memory-bank'|'external-dr'} MemoryMode
- * @typedef {'none'|'vertex-ai-search'|'rag-engine'|'google-search'|'byo-vector'} RagMode
+ * @typedef {'none'|'vertex-ai-search'|'rag-engine'|'google-search'|'byo-vector'|'byo-vector-external'} RagMode
  * @typedef {'manual'|'offline'|'online-offline'} EvalMode
  * @typedef {'google-managed'|'cmek'|'ekm'} EncryptionMode
  * @typedef {'gcp-native'|'hashicorp-vault'} SecretsStack
  * @typedef {'gcp-iam'|'byo-idp'} IdpStack
  * @typedef {'cloud-native'|'byo-siem'} SiemStack
+ * @typedef {'gcp-native'|'byo-oss-eval'|'hybrid-eval'} EvalStack
+ * @typedef {'agent-rbac'|'user-obo'|'hitl-policy'} AuthzModel
+ * @typedef {'direct'|'apigee-proxy'|'apigee-checks'} ToolAccess
  *
  * @typedef {'deploy'|'model'|'identity'|'secrets'|'gateway'|'guardrails'|'memory'|'tools'|'eval'|'resilience'} PillarId
  * @typedef {'auto'|'opt1'|'opt2'|'opt3'|'defer'} PillarOverride
@@ -43,6 +46,7 @@
  * @property {number} mcpServers
  * @property {number} otherAgents
  * @property {number} apis
+ * @property {ToolAccess} toolAccess
  * @property {boolean} googleData
  * @property {boolean} sandbox
  * @property {boolean} privateDest
@@ -54,11 +58,13 @@
  * @property {EncryptionMode} encryption
  * @property {boolean} hipaa
  * @property {boolean} dataResidency
+ * @property {AuthzModel} authzModel
  * @property {boolean} enableGovernance
  * @property {boolean} allowPreview
  * @property {SecretsStack} secretsStack
  * @property {IdpStack} idpStack
  * @property {SiemStack} siemStack
+ * @property {EvalStack} evalStack
  * @property {string} project
  * @property {string} agent
  * @property {PillarOverride} ov_identity
@@ -125,12 +131,20 @@
  * @property {string} whenNotToUse
  * @property {SourceId[]} sources
  *
+ * @typedef {Object} PillarAutoAdjusted
+ * @property {InputKey} inputKey
+ * @property {string} inputLabel
+ * @property {'promoted'|'fallback'} kind
+ * @property {string} reason
+ * @property {string} [checkId]
+ *
  * @typedef {Object} PillarRecommendation
  * @property {PillarId} pillar
  * @property {string} title
  * @property {PillarVerdict} verdict
  * @property {string} deferTrigger
  * @property {PillarOverride} override         always 'auto' for deploy, model, and resilience
+ * @property {PillarAutoAdjusted} [autoAdjusted]  set when override='auto' promotes or falls back away from an explicit user input
  * @property {PillarOption} selectedOption
  * @property {PillarOption[]} options          ranked #1, #2, (#3)
  * @property {PillarGuide} guide
@@ -152,6 +166,7 @@
  * @property {string} rtoTarget
  * @property {string} blueprintNote
  * @property {string} verifiedSla
+ * @property {string} shortSla
  * @property {string} drGapNote
  * @property {SourceId[]} sources
  *
@@ -164,8 +179,8 @@
  * @property {string} summary
  * @property {SourceId[]} sources
  *
- * @typedef {'model'|'mcp'|'agent'|'api'|'google'|'platform'|'blocked'} DestKind
- * @typedef {'sign-in'|'in-door'|'in-screen'|'run'|'model-ask'|'gov-check'|'as-itself'|'credential'|'out-check'|'out-screen'|'answer'|'reply-screen'|'record'} HopId
+ * @typedef {'model'|'mcp'|'agent'|'api'|'google'|'ext-rag'|'platform'|'blocked'} DestKind
+ * @typedef {'sign-in'|'in-door'|'in-screen'|'run'|'model-ask'|'gov-check'|'as-itself'|'credential'|'out-check'|'out-screen'|'apigee-hop'|'answer'|'reply-screen'|'record'} HopId
  *
  * @typedef {Object} Hop
  * @property {HopId} id
@@ -179,6 +194,20 @@
  *
  * @typedef {'yes'|'partly'|'no'|'na'} Mark
  * @typedef {{ mark: Mark, text: string, sources: SourceId[] }} Cover
+ * @typedef {'global'|'multi-region'|'regional'|'external'} LocationScopeKind
+ * @typedef {'native-sla'|'multi-region-no-sla'|'regional-convention'|'external'} ResilienceBasis
+ * @typedef {Object} ComponentScope
+ * @property {LocationScopeKind} kind
+ * @property {string} locationLabel
+ * @property {boolean} needsStandbyCopy
+ * @property {ResilienceBasis} resilienceBasis
+ * @property {string} scopeReason
+ * @property {SourceId[]} sources
+ * @property {boolean} available
+ * @property {string} [unavailableReason]
+ * @property {string | null} [firestoreConfig]
+ * @property {string | null} [spannerConfigs]
+ * @property {string | null} [residencyNote]
  * @typedef {Object} Destination
  * @property {DestKind} kind
  * @property {number} count
@@ -186,13 +215,29 @@
  * @property {{ allowed: Cover, screened: Cover, judged: Cover }} covers
  * @property {SourceId[]} sources
  *
+ * @typedef {Object} ComponentCardFacts
+ * @property {string} scopeLabel
+ * @property {'Preview'|'Limited'|null} stageBadge
+ * @property {string | null} slaLabel
+ * @property {boolean} needsStandbyCopy
+ * @property {string} shortSub
+ * @property {boolean} available
+ * @property {string} [unavailableReason]
+ *
  * @typedef {Object} Plan
  * @property {Inputs} inputs
  * @property {Record<PartId, Decision>} decisions
  * @property {Record<PillarId, PillarRecommendation>} pillars
  * @property {ResilienceProfile} resilience
  * @property {boolean} apigeeExtProc
+ * @property {boolean} apigeeInPath
+ * @property {boolean} apigeeEdgeAtIngress
  * @property {boolean} multiRegionActive
+ * @property {'us'|'eu'|null} multiRegionJurisdiction
+ * @property {Record<ComponentId, ComponentScope>} scopes
+ * @property {Readonly<Record<ComponentId, boolean>>} activeComponents
+ * @property {Readonly<Record<ComponentId, Stage>>} componentStages
+ * @property {Readonly<Record<ComponentId, ComponentCardFacts>>} cardFacts
  * @property {string | null} secondaryRegion
  * @property {{ in: boolean, mcp: boolean, a2a: boolean, model: boolean, any: boolean }} screenable
  * @property {{ in: boolean, out: boolean }} armorOn
@@ -205,7 +250,7 @@
  *
  * @typedef {'apis'|'roles'|'network'|'armor-template'|'gateway-out'|'gateway-in'|'armor-attach'|'auth-provider'|'agent-roles'|'telemetry'|'deploy'|'register'|'auth-binding'|'access-policy'|'grant-data'|'governance-engine'|'governance-policy'|'publish-ge'|'verify'|'enforce'
  *   |'cloudrun-deploy'|'alb-armor-ingress'|'swp-egress'|'gke-ha-ingress'|'apigee-gateway'|'secret-manager'|'direct-armor'|'otlp-telemetry'|'genai-eval'|'wif-external'
- *   |'kms-ekm-key'|'hashicorp-vault'|'byo-idp-federation'|'provisioned-throughput'|'memory-sessions'|'rag-grounding'|'sandbox-env'|'byo-siem-export'} StepId
+ *   |'kms-ekm-key'|'hashicorp-vault'|'byo-idp-federation'|'provisioned-throughput'|'memory-sessions'|'rag-grounding'|'sandbox-env'|'byo-siem-export'|'oss-eval-ci'|'vpcsc-perimeter'|'multiregion-failover'} StepId
  *
  * @typedef {Object} Command
  * @property {'gcloud'|'file'|'python'|'rest'|'none'} tool
@@ -221,6 +266,7 @@
  * @property {string} title
  * @property {string} why
  * @property {'project'|'agent'} scope
+ * @property {'once'|'per-region'} [locationScope]
  * @property {StepId[]} after
  * @property {boolean} done
  * @property {boolean} fixedAtCreate
@@ -261,7 +307,32 @@
  * @typedef {'script'|'deploy'|'checklist'|'brief'} ExportId
  * @typedef {{ id: ExportId, label: string, language: 'bash'|'python'|'markdown', code: string }} Export
  * @typedef {{ found: { part: PartId, line: string }[], findings: Check[], unread: string[] }} ImportResult
- * @typedef {{ key: InputKey, code: string, type: 'choice'|'integer'|'boolean'|'text'|'parts', label: string, help: string, group: string, choices?: { value: string, label: string }[], min?: number, max?: number, pattern?: string, wide?: boolean, sources: SourceId[] }} Field
+ * @typedef {Object} Field
+ * @property {InputKey} key
+ * @property {string} code
+ * @property {'choice'|'integer'|'boolean'|'text'|'parts'} type
+ * @property {string} label
+ * @property {string} help
+ * @property {string} group
+ * @property {{ value: string, label: string }[]} [choices]
+ * @property {number} [min]
+ * @property {number} [max]
+ * @property {string} [pattern]
+ * @property {boolean} [wide]
+ * @property {boolean} [optional]
+ * @property {SourceId[]} sources
+ *
+ * @typedef {Object} AppliedFix
+ * @property {string} id
+ * @property {string} checkId
+ * @property {string} checkTitle
+ * @property {string} fixLabel
+ * @property {string} summary
+ * @property {PillarId} [pillar]
+ * @property {InputKey[]} affectedFields
+ * @property {Partial<Inputs>} before
+ * @property {Partial<Inputs>} after
+ * @property {InputKey[]} [conflictFields]
  *
  * @typedef {'blueprint'|'explain'|'compare'|'checks'|'setup'} InspectorTab
  * @typedef {Object} Ui
@@ -275,6 +346,7 @@
  * @property {boolean} skipDone
  * @property {ExportId} exportId
  * @property {number} zoom
+ * @property {AppliedFix[]} appliedFixes
  *
  * @typedef {Object} Model
  * @property {Evaluation} now
@@ -287,7 +359,9 @@
  * @property {Ui} ui
  *
  * @typedef {Object} Actions
- * @property {(patch: Partial<Inputs>, options?: { label?: string, mergeKey?: string, flash?: boolean, couple?: boolean }) => void} change
+ * @property {(patch: Partial<Inputs>, options?: { label?: string, mergeKey?: string, flash?: boolean, couple?: boolean, appliedFrom?: { checkId: string, checkTitle: string } }) => void} change
+ * @property {(id: string, force?: boolean) => void} revertFix
+ * @property {(id: string) => void} dismissFix
  * @property {() => void} undo
  * @property {() => void} redo
  * @property {() => void} reset
@@ -315,6 +389,10 @@
  * @property {() => void} downloadSvg
  * @property {() => void} downloadPng
  * @property {() => void} downloadBrief
+ * @property {() => void} downloadDrawio
+ * @property {() => void} downloadDendrite
+ * @property {() => void} openDrawio
+ * @property {() => void} openDendrite
  *
  * @typedef {{ el: HTMLElement, update: (model: Model) => void }} View
  */

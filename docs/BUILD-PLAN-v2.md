@@ -11,7 +11,7 @@ Project directory: `~/projects/agent-control-plane-planner/`. Reference look and
 3. **Product statements come only from `docs/FACTS.md`.** Never invent an SLA, RPO/RTO claim, CLI command, flag, or feature stage. Blueprint RPO/RTO targets and deferral thresholds must cite `c-blueprint-rpo-rto`, `c-rt-no-dr-docs`, `c-defer-tier3`, or `c-defer-no-tools` and render under `"Not in the documentation"` / `"Architecture blueprint target, not a Google Cloud SLA"`.
 4. **No build step, no dependencies.** Plain ES modules, `// @ts-check`, JSDoc types, `node --test`, `tsc --strict`.
 5. **Copy rules** (`SPEC-v2.md` §9): zero em-dashes in UI strings, plain English first, acronyms expanded per `tools/check-copy.mjs`, never `"Gemini platform"`, never `"optional"` as a pillar verdict.
-6. No git commit or push, no email/chat/CL, no Google Cloud project touched, nothing written under `/google/src/cloud`.
+6. No git commit or push, no email/chat/CL, no Google Cloud project touched.
 
 ## 2. Order of work
 

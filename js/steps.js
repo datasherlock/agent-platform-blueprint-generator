@@ -38,6 +38,9 @@ const pillarOpt = (plan, pillar) => plan.pillars?.[pillar]?.selectedOption?.id ?
 /** @param {Plan} plan @param {PillarId} pillar */
 const pillarActive = (plan, pillar) => plan.pillars?.[pillar]?.verdict === 'recommended';
 
+/** @param {Plan} plan @param {import('./types.js').ComponentId} cid */
+const active = (plan, cid) => Boolean(plan.activeComponents?.[cid]);
+
 /** All 10 v2 alternative StepIds. @type {readonly StepId[]} */
 export const V2_STEP_IDS = Object.freeze([
   'cloudrun-deploy',
@@ -52,8 +55,23 @@ export const V2_STEP_IDS = Object.freeze([
   'wif-external',
 ]);
 
-/** All 8 v3 enterprise workbench StepIds. @type {readonly StepId[]} */
+/** @param {Plan} plan */
+const secondaryRegion = (plan) => plan.resilience?.secondaryRegion ?? plan.secondaryRegion ?? 'us-east1';
+
+/** @param {Plan} plan @param {string} base */
+const withDualRegion = (plan, base) =>
+  plan.multiRegionActive ? `${base} (repeat in both primary ${plan.inputs.region} and standby ${secondaryRegion(plan)})` : base;
+
+/** @param {Plan} plan */
+function nativeGeminiBehindArmor(plan) {
+  const { modelMode, sensitivity, untrusted } = plan.inputs;
+  const nativeGemini = modelMode === 'gemini-payg' || modelMode === 'gemini-pt' || modelMode === 'gemini-global';
+  return has(plan, 'armor') && nativeGemini && (sensitivity === 'personal' || sensitivity === 'regulated' || untrusted);
+}
+
+/** All 11 v3/v3.6 enterprise workbench StepIds. @type {readonly StepId[]} */
 export const V3_STEP_IDS = Object.freeze([
+  'vpcsc-perimeter',
   'kms-ekm-key',
   'hashicorp-vault',
   'byo-idp-federation',
@@ -62,6 +80,8 @@ export const V3_STEP_IDS = Object.freeze([
   'sandbox-env',
   'rag-grounding',
   'byo-siem-export',
+  'oss-eval-ci',
+  'multiregion-failover',
 ]);
 
 /** @param {SourceId} id */
@@ -78,9 +98,10 @@ function urlOf(id) {
  */
 export function telemetryNeedsSetup(plan) {
   const { framework, host } = plan.inputs;
+  const evalOpt = pillarOpt(plan, 'eval');
   const otlpActive =
     pillarActive(plan, 'eval') &&
-    (pillarOpt(plan, 'eval') === 'eval-otlp-genai' || pillarOpt(plan, 'eval') === 'eval-byo-siem');
+    (evalOpt === 'eval-otlp-genai' || evalOpt === 'eval-byo-siem' || evalOpt === 'eval-hybrid-vertex-oss');
   return has(plan, 'telemetry') && !(framework === 'adk' && host === 'runtime') && !(host !== 'runtime' && otlpActive);
 }
 
@@ -95,13 +116,147 @@ export function telemetryNeedsSetup(plan) {
  * @property {(plan: Plan) => boolean} when
  * @property {'project'|'agent'} scope
  * @property {StepId[]} after
- * @property {string} why
- * @property {SourceId[]} sources        the facts the "why" and the step's comments rest on
+ * @property {string | ((plan: Plan) => string)} why
+ * @property {SourceId[] | ((plan: Plan) => SourceId[])} sources   the facts the "why" and the step's comments rest on
  * @property {boolean} fixedAtCreate
  */
 
 /** @param {Plan} plan */
+const hasApigeeAtEdge = (plan) =>
+  plan.inputs.host === 'runtime' ? plan.apigeeEdgeAtIngress : plan.apigeeEdgeAtIngress || plan.apigeeInPath;
+
+/**
+ * Whether a setup step runs once (shared global / us / eu multi-region) or once per region
+ * when dual-region mode is active, derived from `plan.scopes`.
+ * @param {StepId} id
+ * @param {Plan} plan
+ * @returns {'once' | 'per-region'}
+ */
+function stepLocationMode(id, plan) {
+  if (!plan.multiRegionActive) return 'once';
+  const need = (/** @type {import('./types.js').ComponentId} */ cid) => Boolean(plan.scopes?.[cid]?.needsStandbyCopy);
+  switch (id) {
+    case 'network':
+    case 'gateway-out':
+    case 'swp-egress':
+    case 'enforce':
+      return need('gateway-out') ? 'per-region' : 'once';
+    case 'gateway-in':
+      return need('gateway-in') ? 'per-region' : 'once';
+    case 'armor-template':
+    case 'direct-armor':
+      return need('model-armor') ? 'per-region' : 'once';
+    case 'armor-attach':
+      return need('gateway-out') || need('gateway-in') ? 'per-region' : 'once';
+    case 'auth-provider':
+      return need('auth-provider' === id ? 'auth-manager' : 'auth-manager') ? 'per-region' : 'once';
+    case 'auth-binding':
+      return need('auth-manager') || need('catalog') || need('gateway-out') ? 'per-region' : 'once';
+    case 'kms-ekm-key':
+      return need('kms-ekm') ? 'per-region' : 'once';
+    case 'secret-manager':
+      return need('secret-manager') ? 'per-region' : 'once';
+    case 'sandbox-env':
+      return need('sandbox-exec') ? 'per-region' : 'once';
+    case 'memory-sessions': {
+      const memOpt = pillarOpt(plan, 'memory');
+      if (memOpt === 'mem-external-spanner') return need('spanner-dr') ? 'per-region' : 'once';
+      if (memOpt === 'mem-memory-bank') return need('sessions') || need('memory-bank') ? 'per-region' : 'once';
+      return need('sessions') ? 'per-region' : 'once';
+    }
+    case 'rag-grounding':
+      return need('rag-grounding') ? 'per-region' : 'once';
+    case 'apigee-gateway':
+      return need('apigee-edge') ? 'per-region' : 'once';
+    case 'genai-eval':
+      return need('eval-engine') ? 'per-region' : 'once';
+    case 'register':
+      return need('catalog') ? 'per-region' : 'once';
+    case 'deploy':
+    case 'gke-ha-ingress':
+      return need('compute') ? 'per-region' : 'once';
+    case 'governance-engine':
+    case 'governance-policy':
+      return need('semantic-gov') ? 'per-region' : 'once';
+    case 'provisioned-throughput':
+      return plan.inputs.modelMode === 'gemini-pt' && need('model-endpoint') ? 'per-region' : 'once';
+    case 'telemetry':
+    case 'otlp-telemetry':
+      return need('cloud-trace-log') ? 'per-region' : 'once';
+    default:
+      return 'once';
+  }
+}
+
+/** @param {StepId} id @param {Plan} plan */
+const isPerRegion = (id, plan) => stepLocationMode(id, plan) === 'per-region';
+
+/** @param {Plan} plan @returns {SourceId[]} */
+function multiregionFailoverSources(plan) {
+  const { host } = plan.inputs;
+  const apigee = hasApigeeAtEdge(plan);
+  const spanner = pillarActive(plan, 'memory') && pillarOpt(plan, 'memory') === 'mem-external-spanner';
+  /** @type {SourceId[]} */
+  const out = [];
+  if (host === 'runtime') {
+    out.push(
+      'c-rt-no-dr-docs',
+      'uap-cmd-bind',
+      'ha-alb-serverless-neg',
+      'ha-run-failover-health',
+      'ha-run-service-health-min',
+      'ha-run-multiregion-scaling',
+      'ha-alb-serverless-outlier',
+      'c-facade-downstream-health',
+      'ha-lb-sla',
+    );
+  } else if (host === 'cloudrun') {
+    out.push(
+      'ha-run-multiregion-purpose',
+      'ha-run-failover-health',
+      'ha-run-service-health-min',
+      'ha-run-multiregion-scaling',
+      'ha-alb-serverless-outlier',
+      'ha-alb-serverless-neg',
+      'ha-lb-sla',
+    );
+  } else if (host === 'gke') {
+    out.push('ha-gke-mc-gateway', 'ha-lb-sla');
+  } else {
+    out.push(apigee ? 'ha-apigee-sla' : 'ha-lb-sla');
+  }
+  if (apigee && !out.includes('ha-apigee-sla')) out.push('ha-apigee-sla');
+  if (spanner) out.push('ha-spanner-sla');
+  return out;
+}
+
+/** @param {Plan} plan @returns {SourceId[]} */
+function ragGroundingSources(plan) {
+  switch (plan.inputs.ragMode) {
+    case 'rag-engine':
+      return ['rag-overview', 'rag-regions-allowlist', 'rag-security-controls', 'rag-cmek-limitations', 'rag-vector-db-choices', 'rag-manageddb-spanner'];
+    case 'google-search':
+      return ['rag-search-google-grounding', 'rag-search-grounding'];
+    case 'byo-vector':
+      return ['rag-byo-alloydb-pgvector', 'rag-byo-alloydb-scann', 'rag-byo-cloudsql-pgvector', 'rag-byo-spanner-vector'];
+    case 'byo-vector-external':
+      return ['rag-vector-db-choices', 'gw-egress-default-deny', 'alt-sec-secret-manager', 'c-ext-vector-egress'];
+    default:
+      return [
+        'rag-search-rename',
+        'rag-search-grounding',
+        'rag-search-acl',
+        'rag-search-locations',
+        'rag-search-cmek',
+        ...(plan.inputs.vpcsc ? /** @type {SourceId[]} */ (['rag-search-vpcsc']) : []),
+        'rag-search-sla',
+      ];
+  }
+}
+
+/** @param {Plan} plan */
 function deployTitle(plan) {
+  if (isPerRegion('deploy', plan)) return withDualRegion(plan, 'Create the agent');
   const doors = (has(plan, 'gatewayIn') ? 1 : 0) + (has(plan, 'gatewayOut') ? 1 : 0);
   const identity = has(plan, 'identity') ? ' with its own identity' : '';
   const behind = doors === 0 ? '' : doors === 1 ? ', behind its gateway' : ', behind its gateways';
@@ -111,7 +266,7 @@ function deployTitle(plan) {
 /** @param {Plan} plan */
 function registerTitle(plan) {
   const n = plan.destinationCount;
-  return n === 1 ? 'List the 1 destination' : `List the ${n} destinations`;
+  return n === 1 ? 'Register 1 destination' : `Register ${n} destinations`;
 }
 
 const DOORS_FIRST = 'The agent is bound to its gateways in the create call, so the gateways come first.';
@@ -143,14 +298,29 @@ export const CATALOGUE = Object.freeze([
     fixedAtCreate: false,
   },
   {
+    id: 'vpcsc-perimeter',
+    parts: [],
+    pillars: ['resilience', 'deploy'],
+    title: () => 'Enroll project in VPC Service Controls perimeter',
+    when: (plan) => plan.inputs.vpcsc,
+    scope: 'project',
+    after: ['apis', 'roles'],
+    why: 'An agent deployed before the project joins the perimeter keeps public internet access.',
+    sources: ['vpcsc-runtime-before-deploy', 'gwn-vpcsc-needs-vpc', 'gwn-vpcsc-all-traffic', 'rt-max-instances-vpcsc', 'rag-search-vpcsc'],
+    fixedAtCreate: true,
+  },
+  {
     id: 'network',
     parts: ['gatewayOut'],
     pillars: ['gateway'],
-    title: () => 'Prepare the private network link',
+    title: (plan) => (plan.multiRegionActive ? withDualRegion(plan, 'Prepare network link') : 'Prepare the private network link'),
     when: (plan) => plan.network.needed && has(plan, 'gatewayOut'),
     scope: 'project',
-    after: ['apis', 'roles'],
-    why: 'The link has to exist when the egress gateway is created.',
+    after: ['apis', 'roles', 'vpcsc-perimeter'],
+    why: (plan) =>
+      plan.multiRegionActive
+        ? 'The private network links have to exist before creating the egress gateways in each region.'
+        : 'The link has to exist when the egress gateway is created.',
     sources: ['gwn-recreate-gateway', 'gwn-attachment-immutable'],
     fixedAtCreate: true,
   },
@@ -158,12 +328,22 @@ export const CATALOGUE = Object.freeze([
     id: 'armor-template',
     parts: ['armor'],
     pillars: ['guardrails'],
-    title: () => 'Create the screening template',
+    title: (plan) =>
+      isPerRegion('armor-template', plan)
+        ? withDualRegion(plan, 'Create screening template')
+        : plan.multiRegionActive && plan.scopes?.['model-armor']?.kind === 'multi-region'
+          ? 'Create shared multi-region screening template'
+          : 'Create the screening template',
     when: (plan) => has(plan, 'armor'),
     scope: 'project',
     after: ['apis'],
-    why: "The template has to exist, in the gateway's region, before it is attached.",
-    sources: [
+    why: (plan) =>
+      isPerRegion('armor-template', plan)
+        ? 'Regional screening templates have to exist in both primary and standby gateway regions before attachment.'
+        : plan.multiRegionActive && plan.scopes?.['model-armor']?.kind === 'multi-region'
+          ? 'Creates one shared template once in the us or eu multi-region without per-region duplicates.'
+          : "The template has to exist, in the gateway's region, before it is attached.",
+    sources: (plan) => [
       'arm-same-region',
       'arm-location-immutable',
       'arm-default-block',
@@ -171,6 +351,9 @@ export const CATALOGUE = Object.freeze([
       'arm-inspect-needs-logging',
       'arm-audit-tip',
       'arm-enforcement-field',
+      ...(plan.multiRegionActive && plan.scopes?.['model-armor']?.kind === 'multi-region'
+        ? /** @type {SourceId[]} */ (['ha-ma-multiregions', 'arm-no-global-ops'])
+        : []),
     ],
     fixedAtCreate: true,
   },
@@ -178,10 +361,10 @@ export const CATALOGUE = Object.freeze([
     id: 'gateway-out',
     parts: ['gatewayOut'],
     pillars: ['gateway'],
-    title: () => 'Create the egress gateway, watch-only',
+    title: (plan) => (plan.multiRegionActive ? withDualRegion(plan, 'Create egress gateway') : 'Create the egress gateway, watch-only'),
     when: (plan) => has(plan, 'gatewayOut'),
     scope: 'project',
-    after: ['apis', 'roles', 'network'],
+    after: ['apis', 'roles', 'network', 'vpcsc-perimeter'],
     why: DOORS_FIRST,
     sources: ['gw-cmd-deploy-egress', 'gw-access-path-immutable', 'dry-recommended-first', 'gw-cmd-registry-path'],
     fixedAtCreate: true,
@@ -190,10 +373,10 @@ export const CATALOGUE = Object.freeze([
     id: 'gateway-in',
     parts: ['gatewayIn'],
     pillars: ['gateway'],
-    title: () => 'Create the ingress gateway',
+    title: (plan) => (plan.multiRegionActive ? withDualRegion(plan, 'Create ingress gateway') : 'Create the ingress gateway'),
     when: (plan) => has(plan, 'gatewayIn'),
     scope: 'project',
-    after: ['apis', 'roles'],
+    after: ['apis', 'roles', 'vpcsc-perimeter'],
     why: DOORS_FIRST,
     sources: ['gw-cmd-deploy-ingress'],
     fixedAtCreate: false,
@@ -202,11 +385,14 @@ export const CATALOGUE = Object.freeze([
     id: 'armor-attach',
     parts: ['armor'],
     pillars: ['guardrails'],
-    title: () => 'Attach Model Armor screening to the gateways',
+    title: (plan) => (plan.multiRegionActive ? withDualRegion(plan, 'Attach Model Armor') : 'Attach Model Armor screening to the gateways'),
     when: (plan) => has(plan, 'armor'),
     scope: 'project',
     after: ['armor-template', 'gateway-out', 'gateway-in'],
-    why: 'Model Armor screening is attached to a gateway that exists.',
+    why: (plan) =>
+      plan.multiRegionActive
+        ? 'Model Armor screening attaches to existing regional gateways in both primary and standby regions.'
+        : 'Model Armor screening is attached to a gateway that exists.',
     sources: ['az-cmd-ma-policy'],
     fixedAtCreate: false,
   },
@@ -214,12 +400,25 @@ export const CATALOGUE = Object.freeze([
     id: 'auth-provider',
     parts: ['auth'],
     pillars: ['secrets', 'tools'],
-    title: () => 'Put outside keys and sign-ins in the vault',
-    when: (plan) => has(plan, 'auth'),
+    title: (plan) =>
+      isPerRegion('auth-provider', plan)
+        ? withDualRegion(plan, 'Create vault entries')
+        : plan.multiRegionActive
+          ? 'Create shared multi-region vault entries'
+          : 'Put outside keys and sign-ins in the vault',
+    when: (plan) => active(plan, 'auth-manager'),
     scope: 'project',
     after: ['apis', 'roles'],
-    why: 'Created before the agent, so its tools can refer to the entry by name.',
-    sources: ['am-cmd-auth-scheme'],
+    why: (plan) =>
+      isPerRegion('auth-provider', plan)
+        ? 'Created in each region matching the regional Agent Registry client and custom Model Context Protocol (MCP) servers.'
+        : plan.multiRegionActive
+          ? 'Created once in the us or eu multi-region when not locked to a regional Agent Registry client.'
+          : 'Created before the agent, so its tools can refer to the entry by name.',
+    sources: (plan) =>
+      plan.multiRegionActive && !isPerRegion('auth-provider', plan)
+        ? ['am-cmd-auth-scheme', 'id-multiregion-ga', 'am-no-global', 'am-status-preview']
+        : ['am-cmd-auth-scheme', 'am-status-preview'],
     fixedAtCreate: false,
   },
   {
@@ -227,33 +426,69 @@ export const CATALOGUE = Object.freeze([
     parts: [],
     pillars: ['secrets'],
     title: (plan) =>
-      plan.inputs.encryption === 'ekm'
-        ? 'Create Cloud External Key Manager (EKM) key'
-        : 'Create Cloud KMS Customer-Managed Encryption Key (CMEK)',
-    when: (plan) => plan.inputs.encryption !== 'google-managed',
+      isPerRegion('kms-ekm-key', plan)
+        ? withDualRegion(plan, plan.inputs.encryption === 'ekm' ? 'Create EKM key' : 'Create CMEK key')
+        : plan.inputs.encryption === 'ekm'
+          ? 'Create Cloud External Key Manager (EKM) key'
+          : 'Create Cloud KMS Customer-Managed Encryption Key (CMEK)',
+    when: (plan) => active(plan, 'kms-ekm'),
     scope: 'project',
     after: ['apis'],
-    why: 'Cloud Key Management Service (KMS) customer-managed and external keys are set before creating Secret Manager, Memory Bank, or Agent Runtime resources.',
-    sources: ['kms-overview', 'kms-sla', 'kms-ekm-partners', 'kms-ekm-services', 'rt-cmek-at-create', 'mem-region-encryption-fixed'],
+    why: (plan) => {
+      const keyKind =
+        plan.inputs.encryption === 'ekm'
+          ? 'External Key Manager (EKM) keys'
+          : 'Customer-Managed Encryption Key (CMEK) keys';
+      const globalSecCmek =
+        plan.inputs.encryption === 'cmek' &&
+        pillarActive(plan, 'secrets') &&
+        pillarOpt(plan, 'secrets') === 'sec-secret-manager-global';
+      if (globalSecCmek && !isPerRegion('kms-ekm-key', plan) && plan.scopes?.['kms-ekm']?.kind === 'global') {
+        return 'Automatic-replication Secret Manager needs a Customer-Managed Encryption Key (CMEK) in the global Cloud Key Management Service (KMS) location.';
+      }
+      if (globalSecCmek) {
+        return 'Regional Cloud Key Management Service (KMS) Customer-Managed Encryption Key (CMEK) keys protect regional resources, while Global Secret Manager uses a global KMS key.';
+      }
+      const scopeHint = isPerRegion('kms-ekm-key', plan) ? 'in each deployment region ' : '';
+      return `Cloud Key Management Service (KMS) ${keyKind} are configured ${scopeHint}before creating encrypted agent resources.`;
+    },
+    sources: (plan) => [
+      'kms-overview',
+      'kms-sla',
+      'kms-exact-same-location',
+      'kms-ekm-partners',
+      'kms-ekm-services',
+      'rt-cmek-at-create',
+      'mem-region-encryption-fixed',
+      ...(plan.inputs.encryption === 'cmek' &&
+      pillarActive(plan, 'secrets') &&
+      pillarOpt(plan, 'secrets') === 'sec-secret-manager-global'
+        ? /** @type {SourceId[]} */ (['kms-secret-cmek-global', 'kms-secret-cmek'])
+        : []),
+    ],
     fixedAtCreate: true,
   },
   {
     id: 'secret-manager',
     parts: [],
     pillars: ['secrets', 'tools'],
-    title: () => 'Store outside keys in Secret Manager',
-    when: (plan) =>
-      plan.inputs.secretsStack !== 'hashicorp-vault' &&
-      pillarActive(plan, 'secrets') &&
-      ((!has(plan, 'auth') &&
-        plan.inputs.creds !== 'none' &&
-        (pillarOpt(plan, 'secrets') === 'sec-secret-manager-regional' ||
-          pillarOpt(plan, 'secrets') === 'sec-secret-manager-global')) ||
-        (has(plan, 'auth') && (plan.inputs.modelMode === 'external-llm' || plan.inputs.encryption === 'ekm'))),
+    title: (plan) =>
+      isPerRegion('secret-manager', plan)
+        ? withDualRegion(plan, 'Store regional secrets')
+        : 'Store outside keys in Secret Manager',
+    when: (plan) => active(plan, 'secret-manager'),
     scope: 'project',
     after: ['apis', 'roles', 'kms-ekm-key'],
-    why: 'Holds API keys and credentials in Secret Manager when Auth Manager is not used.',
-    sources: ['alt-sec-secret-manager', 'ha-secret-sla'],
+    why: (plan) =>
+      isPerRegion('secret-manager', plan)
+        ? 'Stores regional Secret Manager payloads strictly inside each deployment region (99.95% Service Level Agreement (SLA)).'
+        : has(plan, 'auth')
+          ? 'Holds external model, external vector store, or customer-key credentials in Secret Manager alongside Auth Manager.'
+          : 'Holds API keys, external credentials, and encrypted secrets in Secret Manager.',
+    sources: (plan) =>
+      pillarOpt(plan, 'secrets') === 'sec-secret-manager-global'
+        ? ['alt-sec-secret-manager', 'kms-secret-replication', 'ha-secret-sla']
+        : ['alt-sec-secret-manager', 'kms-secret-regional', 'ha-secret-sla'],
     fixedAtCreate: false,
   },
   {
@@ -261,7 +496,7 @@ export const CATALOGUE = Object.freeze([
     parts: [],
     pillars: ['secrets'],
     title: () => 'Configure HashiCorp Vault (HCV) external integration',
-    when: (plan) => plan.inputs.secretsStack === 'hashicorp-vault' || pillarOpt(plan, 'secrets') === 'sec-hashicorp-vault',
+    when: (plan) => active(plan, 'hashicorp-vault'),
     scope: 'project',
     after: ['apis', 'network', 'gateway-out'],
     why: 'Integrates external HashiCorp Vault secret retrieval using workload IAM authentication and egress gateway allowlisting.',
@@ -273,7 +508,7 @@ export const CATALOGUE = Object.freeze([
     parts: [],
     pillars: ['identity'],
     title: () => 'Set up external Workload Identity Federation',
-    when: (plan) => pillarOpt(plan, 'identity') === 'id-external-wif',
+    when: (plan) => pillarActive(plan, 'identity') && pillarOpt(plan, 'identity') === 'id-external-wif',
     scope: 'project',
     after: ['apis'],
     why: 'Lets workloads outside Google Cloud exchange federated tokens without service account keys.',
@@ -285,7 +520,7 @@ export const CATALOGUE = Object.freeze([
     parts: [],
     pillars: ['identity'],
     title: () => 'Configure external identity provider (IdP) federation',
-    when: (plan) => plan.inputs.idpStack === 'byo-idp',
+    when: (plan) => active(plan, 'idp-byo'),
     scope: 'project',
     after: ['apis'],
     why: 'Separates human Single Sign-On (SSO) via Workforce Identity Federation from automated workload authentication via Workload Identity Federation.',
@@ -299,12 +534,26 @@ export const CATALOGUE = Object.freeze([
     title: (plan) =>
       plan.inputs.modelMode === 'model-garden-3p'
         ? 'Enable Model Garden partner Model as a Service (MaaS)'
-        : 'Reserve Gemini Provisioned Throughput (PT) capacity',
+        : isPerRegion('provisioned-throughput', plan)
+          ? withDualRegion(plan, 'Reserve Provisioned Throughput')
+          : plan.multiRegionActive
+            ? 'Reserve shared multi-region Gemini Provisioned Throughput (PT)'
+            : 'Reserve Gemini Provisioned Throughput (PT) capacity',
     when: (plan) => plan.inputs.modelMode === 'gemini-pt' || plan.inputs.modelMode === 'model-garden-3p',
     scope: 'project',
     after: ['apis'],
-    why: 'Reserves fixed-term model throughput or enables per-project Google Cloud Marketplace entitlements and organization model policies.',
-    sources: ['mod-pt-overview', 'mod-pt-multiregion', 'mod-claude-maas', 'mod-claude-entitlement', 'mod-garden-org-policy'],
+    why: (plan) =>
+      plan.inputs.modelMode === 'model-garden-3p'
+        ? 'Enables project-level Google Cloud Marketplace entitlements and organization model policies for third-party partner models.'
+        : isPerRegion('provisioned-throughput', plan)
+          ? 'Single-region commitments reserve fixed-term capacity separately in both primary and standby regions when multi-region endpoints are unavailable.'
+          : plan.multiRegionActive
+            ? 'A single us or eu multi-region commitment spans primary and standby regions without regional silos.'
+            : 'Reserves fixed-term Gemini Provisioned Throughput (PT) capacity for predictable production throughput.',
+    sources: (plan) =>
+      plan.inputs.modelMode === 'model-garden-3p'
+        ? ['mod-claude-maas', 'mod-claude-entitlement', 'mod-garden-org-policy']
+        : ['mod-pt-overview', 'mod-pt-when', 'mod-pt-multiregion'],
     fixedAtCreate: false,
   },
   {
@@ -314,17 +563,42 @@ export const CATALOGUE = Object.freeze([
     title: (plan) => {
       switch (pillarOpt(plan, 'memory')) {
         case 'mem-external-spanner':
-          return 'Provision multi-region Cloud Spanner or Firestore state store';
+          return isPerRegion('memory-sessions', plan)
+            ? withDualRegion(plan, 'Provision regional state')
+            : plan.scopes?.['spanner-dr']?.kind === 'regional'
+              ? 'Provision regional Cloud Spanner or Firestore state store'
+              : 'Provision multi-region Cloud Spanner or Firestore state store';
         case 'mem-memory-bank':
-          return 'Configure Agent Engine Sessions and Memory Bank';
+          return isPerRegion('memory-sessions', plan)
+            ? withDualRegion(plan, 'Configure Sessions & Memory')
+            : 'Configure Agent Engine Sessions and Memory Bank';
         default:
-          return 'Configure Agent Engine Sessions';
+          return isPerRegion('memory-sessions', plan)
+            ? withDualRegion(plan, 'Configure Sessions')
+            : 'Configure Agent Engine Sessions';
       }
     },
-    when: (plan) => pillarActive(plan, 'memory') && pillarOpt(plan, 'memory') !== 'mem-stateless' && plan.inputs.memoryMode !== 'stateless',
+    when: (plan) => active(plan, 'sessions') || active(plan, 'memory-bank') || active(plan, 'spanner-dr'),
     scope: 'agent',
     after: ['apis', 'kms-ekm-key'],
-    why: 'Creates persistent conversation Sessions and long-term Memory Bank services or external multi-region durable state.',
+    why: (plan) => {
+      switch (pillarOpt(plan, 'memory')) {
+        case 'mem-external-spanner':
+          return plan.scopes?.['spanner-dr']?.kind === 'regional'
+            ? 'Provisions external regional Cloud Spanner or Firestore durable state across deployment regions for disaster recovery and encryption compliance.'
+            : 'Provisions external multi-region Cloud Spanner or Firestore durable state for disaster recovery, Customer-Managed Encryption Keys (CMEK), and External Key Manager (EKM) compliance.';
+        case 'mem-memory-bank':
+          return isPerRegion('memory-sessions', plan)
+            ? 'Creates regional Agent Platform Sessions and Memory Bank instances in each region because regional residency or Customer-Managed Encryption Keys (CMEK) lock endpoints.'
+            : plan.multiRegionActive
+              ? 'Creates shared multi-region Agent Platform Sessions and Memory Bank in the us or eu multi-region without regional encryption locks.'
+              : 'Creates managed Agent Platform Sessions and long-term Memory Bank in the agent region.';
+        default:
+          return isPerRegion('memory-sessions', plan)
+            ? 'Creates regional Agent Platform Sessions in each deployment region under Customer-Managed Encryption Keys (CMEK) or residency constraints.'
+            : 'Creates managed Agent Platform Sessions for short-term conversation state.';
+      }
+    },
     sources: [
       'ses-cmd-create-instance',
       'ses-cmd-session-service',
@@ -341,13 +615,20 @@ export const CATALOGUE = Object.freeze([
     parts: [],
     pillars: ['tools'],
     title: (plan) =>
-      plan.inputs.privateDest || plan.inputs.vpcsc
-        ? 'Configure Agent Engine Sandbox with Private Service Connect egress'
-        : 'Configure Agent Engine Sandbox execution environment',
-    when: (plan) => plan.inputs.sandbox,
+      isPerRegion('sandbox-env', plan)
+        ? withDualRegion(plan, 'Configure Agent Sandbox')
+        : plan.multiRegionActive
+          ? 'Configure shared multi-region Agent Sandbox'
+          : plan.inputs.privateDest || plan.inputs.vpcsc
+            ? 'Configure Agent Engine Sandbox with Private Service Connect egress'
+            : 'Configure Agent Engine Sandbox execution environment',
+    when: (plan) => active(plan, 'sandbox-exec'),
     scope: 'agent',
     after: ['apis', 'network'],
-    why: 'Isolates code execution or browser automation from the parent agent identity and controls outbound egress.',
+    why: (plan) =>
+      isPerRegion('sandbox-env', plan)
+        ? 'Isolates code execution or browser automation in both primary and standby regions with regional outbound egress controls.'
+        : 'Isolates code execution or browser automation from the parent agent identity and controls outbound egress.',
     sources: [
       'sb-ga',
       'sb-shell-computer-ga',
@@ -369,16 +650,40 @@ export const CATALOGUE = Object.freeze([
         case 'google-search':
           return 'Enable Grounding with Google Search';
         case 'byo-vector':
-          return 'Configure BYO vector database indexes (AlloyDB / Cloud SQL / Spanner)';
+          return 'Configure GCP vector database indexes (AlloyDB / Cloud SQL / Spanner)';
+        case 'byo-vector-external':
+          return 'Connect external vector database (Pinecone / Weaviate / Qdrant / Atlas)';
         default:
           return 'Connect Agent Search (Vertex AI Search) data stores';
       }
     },
-    when: (plan) => pillarActive(plan, 'tools') && plan.inputs.ragMode !== 'none',
+    when: (plan) =>
+      active(plan, 'rag-grounding') &&
+      !(
+        plan.inputs.ragMode === 'rag-engine' &&
+        plan.pillars.tools.options.some((option) => option.id === 'tools-rag-grounding' && !option.available)
+      ),
     scope: 'agent',
     after: ['apis', 'roles', 'kms-ekm-key'],
-    why: 'Connects the agent to private enterprise documents, live web search, or customer vector indexes for Retrieval-Augmented Generation (RAG).',
-    sources: ['rag-overview', 'rag-search-rename', 'mem-vs-rag'],
+    why: (plan) => {
+      const base = (() => {
+        switch (plan.inputs.ragMode) {
+          case 'rag-engine':
+            return 'Creates a Vertex AI Retrieval-Augmented Generation (RAG) Engine corpus for managed document indexing and retrieval.';
+          case 'google-search':
+            return 'Enables live public web search grounding on Gemini requests.';
+          case 'byo-vector':
+            return 'Connects existing AlloyDB, Cloud SQL, or Cloud Spanner vector indexes for Retrieval-Augmented Generation (RAG).';
+          case 'byo-vector-external':
+            return 'Connects external vector databases outside Google Cloud with gateway allowlisting and credential management.';
+          default:
+            return 'Connects private enterprise data stores through Grounding with Agent Search.';
+        }
+      })();
+      if (plan.inputs.authzModel !== 'user-obo' || plan.inputs.ragMode === 'google-search') return base;
+      return `${base} Enforce per-user document Access Control Lists (ACLs) or database row-level security for On-Behalf-Of (OBO) callers.`;
+    },
+    sources: ragGroundingSources,
     fixedAtCreate: false,
   },
   {
@@ -401,7 +706,10 @@ export const CATALOGUE = Object.freeze([
     parts: [],
     pillars: ['gateway', 'resilience'],
     title: () => 'Set up External Load Balancer and Cloud Armor ingress',
-    when: (plan) => pillarActive(plan, 'gateway') && pillarOpt(plan, 'gateway') === 'gw-alb-armor-swp',
+    when: (plan) =>
+      pillarActive(plan, 'gateway') &&
+      !(plan.inputs.callers === 'ge' && plan.inputs.host === 'runtime') &&
+      (pillarOpt(plan, 'gateway') === 'gw-alb-armor-swp' || plan.multiRegionActive),
     scope: 'project',
     after: ['apis', 'roles'],
     why: 'Provides a global entry point, DDoS protection, and cross-region failover.',
@@ -413,7 +721,7 @@ export const CATALOGUE = Object.freeze([
     parts: [],
     pillars: ['gateway'],
     title: () => 'Set up Secure Web Proxy egress',
-    when: (plan) => pillarActive(plan, 'gateway') && pillarOpt(plan, 'gateway') === 'gw-alb-armor-swp',
+    when: (plan) => active(plan, 'gateway-out') && pillarOpt(plan, 'gateway') === 'gw-alb-armor-swp',
     scope: 'project',
     after: ['apis', 'roles'],
     why: 'Acts as an outbound security checkpoint for VPC workloads calling external hosts.',
@@ -451,7 +759,9 @@ export const CATALOGUE = Object.freeze([
     title: () => 'Send OpenTelemetry traces to the Telemetry API',
     when: (plan) =>
       pillarActive(plan, 'eval') &&
-      (pillarOpt(plan, 'eval') === 'eval-otlp-genai' || pillarOpt(plan, 'eval') === 'eval-byo-siem'),
+      (pillarOpt(plan, 'eval') === 'eval-otlp-genai' ||
+        pillarOpt(plan, 'eval') === 'eval-byo-siem' ||
+        (pillarOpt(plan, 'eval') === 'eval-hybrid-vertex-oss' && !(plan.inputs.framework === 'adk' && plan.inputs.host === 'runtime'))),
     scope: 'agent',
     after: ['apis', 'telemetry'],
     why: 'Captures agent spans, prompts, and correlated logs for non-ADK frameworks or non-Runtime hosts.',
@@ -463,7 +773,7 @@ export const CATALOGUE = Object.freeze([
     parts: [],
     pillars: ['eval'],
     title: () => 'Configure Security Information and Event Management (SIEM) log export',
-    when: (plan) => pillarActive(plan, 'eval') && (plan.inputs.siemStack === 'byo-siem' || pillarOpt(plan, 'eval') === 'eval-byo-siem'),
+    when: (plan) => active(plan, 'external-siem'),
     scope: 'project',
     after: ['apis', 'telemetry', 'otlp-telemetry'],
     why: 'Routes Cloud Logging sinks through Pub/Sub and Dataflow to Splunk or Datadog while keeping OpenTelemetry (OTel) instrumentation vendor-neutral.',
@@ -477,8 +787,11 @@ export const CATALOGUE = Object.freeze([
     title: deployTitle,
     when: (plan) => plan.inputs.host !== 'cloudrun',
     scope: 'agent',
-    after: ['gateway-out', 'gateway-in', 'agent-roles', 'telemetry', 'otlp-telemetry', 'auth-provider', 'secret-manager', 'kms-ekm-key', 'byo-idp-federation', 'gke-ha-ingress', 'wif-external'],
-    why: 'Identity and gateways are set in this call.',
+    after: ['vpcsc-perimeter', 'gateway-out', 'gateway-in', 'agent-roles', 'telemetry', 'otlp-telemetry', 'auth-provider', 'secret-manager', 'kms-ekm-key', 'byo-idp-federation', 'gke-ha-ingress', 'wif-external'],
+    why: (plan) =>
+      plan.multiRegionActive
+        ? 'Creates paired single-region deployments in primary and standby regions bound to their regional gateways and identities.'
+        : 'Identity and gateways are set in this call.',
     sources: ['gw-cmd-deploy-identity'],
     fixedAtCreate: true,
   },
@@ -489,8 +802,11 @@ export const CATALOGUE = Object.freeze([
     title: (plan) => (plan.multiRegionActive ? 'Deploy multi-region Cloud Run service' : 'Deploy Cloud Run service'),
     when: (plan) => plan.inputs.host === 'cloudrun',
     scope: 'agent',
-    after: ['apis', 'roles', 'secret-manager', 'kms-ekm-key', 'alb-armor-ingress', 'swp-egress'],
-    why: 'Deploys the agent container with a dedicated service identity and multi-region failover when needed.',
+    after: ['apis', 'roles', 'vpcsc-perimeter', 'secret-manager', 'kms-ekm-key', 'alb-armor-ingress', 'swp-egress'],
+    why: (plan) =>
+      plan.multiRegionActive
+        ? 'Deploys the agent container across primary and standby regions with a dedicated service identity for cross-region failover.'
+        : 'Deploys the agent container in the target region with a dedicated service identity.',
     sources: ['alt-id-run-service-identity', 'ha-run-sla'],
     fixedAtCreate: false,
   },
@@ -502,16 +818,16 @@ export const CATALOGUE = Object.freeze([
     when: (plan) => has(plan, 'registry') && plan.destinationCount > 0,
     scope: 'project',
     after: ['apis'],
-    why: 'Access rules and vault bindings name list entries.',
-    sources: ['reg-binding-auth', 'gw-registry-recommended'],
+    why: 'Access rules and vault bindings name registry entries; Google Cloud remote Model Context Protocol (MCP) servers reside in the global location.',
+    sources: ['reg-binding-auth', 'gw-registry-recommended', 'reg-google-mcp-global'],
     fixedAtCreate: false,
   },
   {
     id: 'auth-binding',
     parts: ['auth'],
     pillars: ['secrets', 'tools'],
-    title: () => 'Let the agent use the vault entries',
-    when: (plan) => has(plan, 'auth'),
+    title: (plan) => (isPerRegion('auth-binding', plan) ? withDualRegion(plan, 'Bind vault entries') : 'Let the agent use the vault entries'),
+    when: (plan) => active(plan, 'auth-manager'),
     scope: 'agent',
     after: ['deploy', 'cloudrun-deploy', 'auth-provider', 'register'],
     why: "The grant names the agent's identity; the binding names the agent's and the destination's list entries.",
@@ -522,11 +838,14 @@ export const CATALOGUE = Object.freeze([
     id: 'access-policy',
     parts: ['access'],
     pillars: ['gateway'],
-    title: () => 'Write the access rules and attach them',
-    when: (plan) => has(plan, 'access'),
+    title: (plan) => (plan.multiRegionActive ? 'Create global access policy and bind both gateways' : 'Write the access rules and attach them'),
+    when: (plan) => has(plan, 'access') && has(plan, 'identity'),
     scope: 'agent',
     after: ['deploy', 'cloudrun-deploy', 'register', 'gateway-out'],
-    why: "A rule for one agent needs that agent's identity, which exists once it is created.",
+    why: (plan) =>
+      plan.multiRegionActive
+        ? 'Creates the global access policy once and binds it to both primary and standby egress gateways.'
+        : "A rule for one agent needs that agent's identity, which exists once it is created.",
     sources: ['id-effective-identity', 'gw-llm-access'],
     fixedAtCreate: false,
   },
@@ -534,48 +853,98 @@ export const CATALOGUE = Object.freeze([
     id: 'grant-data',
     parts: ['identity'],
     pillars: ['identity'],
-    title: () => 'Give the agent access to Google Cloud data',
-    when: (plan) => plan.inputs.googleData && (has(plan, 'identity') || plan.inputs.host !== 'runtime'),
+    title: (plan) =>
+      plan.multiRegionActive && plan.inputs.host === 'runtime'
+        ? 'Grant data access via project-wide agent principalSet'
+        : 'Give the agent access to Google Cloud data',
+    when: (plan) => plan.inputs.googleData && pillarActive(plan, 'identity') && (has(plan, 'identity') || plan.inputs.host !== 'runtime'),
     scope: 'agent',
     after: ['deploy', 'cloudrun-deploy', 'wif-external'],
-    why: "Grants name the agent's identity.",
-    sources: ['id-principal-format'],
+    why: (plan) => {
+      if (plan.inputs.authzModel === 'user-obo') {
+        return plan.multiRegionActive && plan.inputs.host === 'runtime'
+          ? 'Grants baseline IAM roles to the project-wide agent principalSet while preserving user-delegated On-Behalf-Of (OBO) tokens for downstream data.'
+          : 'Grants minimal baseline agent IAM roles; user-delegated On-Behalf-Of (OBO) tokens authorize downstream per-user data reads and writes.';
+      }
+      return plan.multiRegionActive && plan.inputs.host === 'runtime'
+        ? 'Grants least-privilege data roles once to the project-wide agent principalSet covering both primary and standby regions.'
+        : "Grants name the agent's identity.";
+    },
+    sources: (plan) => (plan.multiRegionActive && plan.inputs.host === 'runtime' ? ['id-principalset'] : ['id-principal-format']),
     fixedAtCreate: false,
   },
   {
     id: 'apigee-gateway',
     parts: [],
     pillars: ['gateway', 'guardrails', 'tools'],
-    title: (plan) => (plan.apigeeExtProc ? 'Attach Apigee extension processor to the egress gateway' : 'Configure Apigee AI Gateway'),
-    when: (plan) =>
-      (pillarActive(plan, 'gateway') &&
-        (pillarOpt(plan, 'gateway') === 'gw-apigee-standalone' || pillarOpt(plan, 'gateway') === 'gw-apigee-extproc')) ||
-      (pillarActive(plan, 'guardrails') && pillarOpt(plan, 'guardrails') === 'guard-apigee-armor') ||
-      (pillarActive(plan, 'tools') && pillarOpt(plan, 'tools') === 'tools-apigee-mcp'),
+    title: (plan) => {
+      if (isPerRegion('apigee-gateway', plan)) {
+        if (plan.apigeeExtProc) return withDualRegion(plan, 'Attach Apigee extension');
+        if (plan.apigeeInPath && !plan.apigeeEdgeAtIngress) return withDualRegion(plan, 'Deploy Apigee proxies');
+        return withDualRegion(plan, 'Configure Apigee Gateway');
+      }
+      if (plan.apigeeExtProc) return 'Attach Apigee extension processor to the egress gateway';
+      if (plan.apigeeInPath && !plan.apigeeEdgeAtIngress) return 'Deploy in-path Apigee MCP and API tool proxies';
+      return 'Configure Apigee AI Gateway';
+    },
+    when: (plan) => active(plan, 'apigee-edge'),
     scope: 'project',
     after: ['apis', 'roles', 'gateway-out'],
-    why: 'Enforces API product quotas, token limits, and REST-to-MCP tool server translation.',
-    sources: ['alt-gw-apigee-when', 'alt-gw-apigee-token-quota'],
+    why: (plan) => {
+      if (plan.apigeeExtProc) {
+        return 'Evaluates outbound model, tool, and Model Context Protocol (MCP) calls for rate limits, burst smoothing, and prompt safety without forwarding traffic.';
+      }
+      if (plan.apigeeInPath) {
+        return 'Fronts tools and Model Context Protocol (MCP) APIs with Apigee proxies for payload filtering (ParsePayload), product quotas, and mediated backend auth.';
+      }
+      return 'Enforces API product quotas, token limits, and Model Armor policies at the Apigee gateway.';
+    },
+    sources: (plan) => {
+      if (plan.apigeeExtProc) {
+        return ['alt-gw-apigee-extproc', 'apigee-extproc-no-forward', 'apigee-extproc-policies-supported', 'gw-egress-max-4-policies', 'arm-one-layer'];
+      }
+      if (plan.apigeeInPath) {
+        return ['alt-gw-apigee-when', 'apigee-mcp-discovery-proxy', 'apigee-mcp-product-filter', 'apigee-google-auth-target', 'c-apigee-backend-only', ...(plan.multiRegionActive ? /** @type {SourceId[]} */ (['apigee-xlb-auto-failover', 'ha-apigee-sla', 'kms-exact-same-location']) : [])];
+      }
+      return ['alt-gw-apigee-when', 'alt-gw-apigee-token-quota', 'arm-one-layer'];
+    },
     fixedAtCreate: false,
   },
   {
     id: 'direct-armor',
     parts: [],
     pillars: ['guardrails'],
-    title: () => 'Create Model Armor template and call direct sanitize API',
-    when: (plan) => pillarActive(plan, 'guardrails') && pillarOpt(plan, 'guardrails') === 'guard-direct-armor',
+    title: (plan) =>
+      isPerRegion('direct-armor', plan)
+        ? withDualRegion(plan, 'Configure Direct Armor')
+        : plan.multiRegionActive && plan.scopes?.['model-armor']?.kind === 'multi-region'
+          ? 'Create shared multi-region Model Armor template'
+          : 'Create Model Armor template and call direct sanitize API',
+    when: (plan) => active(plan, 'model-armor') && pillarOpt(plan, 'guardrails') === 'guard-direct-armor',
     scope: 'project',
     after: ['apis', 'armor-template'],
-    why: 'Screens prompts and model responses directly via regional REST endpoints.',
-    sources: ['alt-arm-direct-sanitize-prompt', 'alt-arm-direct-sanitize-response', 'arm-cmd-template-create'],
+    why: (plan) =>
+      isPerRegion('direct-armor', plan)
+        ? 'Screens prompts and model responses through regional Model Armor templates in both regions.'
+        : plan.multiRegionActive && plan.scopes?.['model-armor']?.kind === 'multi-region'
+          ? 'Screens prompts and model responses through one shared us or eu multi-region Model Armor template.'
+          : 'Screens prompts and model responses directly via Model Armor REST endpoints.',
+    sources: (plan) => [
+      'alt-arm-direct-sanitize-prompt',
+      'alt-arm-direct-sanitize-response',
+      'arm-cmd-template-create',
+      ...(plan.multiRegionActive && plan.scopes?.['model-armor']?.kind === 'multi-region'
+        ? /** @type {SourceId[]} */ (['ha-ma-multiregions', 'arm-no-global-ops'])
+        : []),
+    ],
     fixedAtCreate: false,
   },
   {
     id: 'governance-engine',
     parts: ['governance'],
     pillars: ['guardrails'],
-    title: () => 'Switch on the action-rules engine',
-    when: (plan) => has(plan, 'governance'),
+    title: (plan) => (plan.multiRegionActive ? withDualRegion(plan, 'Enable action-rules engine') : 'Switch on the action-rules engine'),
+    when: (plan) => active(plan, 'semantic-gov'),
     scope: 'project',
     after: ['gateway-out', 'network'],
     why: 'The engine is linked to the egress gateway.',
@@ -586,11 +955,20 @@ export const CATALOGUE = Object.freeze([
     id: 'governance-policy',
     parts: ['governance'],
     pillars: ['guardrails'],
-    title: () => 'Write the action rules',
-    when: (plan) => has(plan, 'governance'),
+    title: (plan) => (plan.multiRegionActive ? withDualRegion(plan, 'Write action rules') : 'Write the action rules'),
+    when: (plan) => active(plan, 'semantic-gov'),
     scope: 'agent',
     after: ['governance-engine', 'deploy'],
-    why: "A rule set names the agent's entry in the approved list.",
+    why: (plan) => {
+      if (plan.inputs.authzModel === 'hitl-policy') {
+        return plan.multiRegionActive
+          ? 'Creates semantic governance rules in both regions and pairs them with Human-in-the-Loop (HITL) code confirmation before writes.'
+          : 'Attaches semantic governance rules to the agent alongside deterministic Human-in-the-Loop (HITL) code confirmation before writes.';
+      }
+      return plan.multiRegionActive
+        ? 'Creates semantic governance rule sets referencing the regional agent entries in both regions.'
+        : "A rule set names the agent's entry in the approved list.";
+    },
     sources: ['gov-cmd-agents-list'],
     fixedAtCreate: false,
   },
@@ -610,12 +988,77 @@ export const CATALOGUE = Object.freeze([
     id: 'genai-eval',
     parts: [],
     pillars: ['eval'],
-    title: () => 'Evaluate agent traces with Vertex AI Gen AI evaluation',
-    when: (plan) => pillarActive(plan, 'eval') && plan.inputs.evalMode !== 'manual',
+    title: (plan) => {
+      if (isPerRegion('genai-eval', plan)) return withDualRegion(plan, 'Configure Online Monitors');
+      return plan.inputs.evalMode === 'online-offline'
+        ? 'Run Gen AI offline evaluation and online trace monitors'
+        : 'Evaluate agent traces with Vertex AI Gen AI evaluation';
+    },
+    when: (plan) => active(plan, 'eval-engine') && pillarOpt(plan, 'eval') !== 'eval-byo-oss',
     scope: 'agent',
     after: ['deploy', 'cloudrun-deploy', 'otlp-telemetry'],
-    why: 'Runs simulated conversations and scores multi-turn task success and tool use.',
-    sources: ['eval-cmd-run-inference', 'eval-cmd-evaluate', 'alt-eval-genai-client', 'eval-telemetry-required', 'eval-adk-env'],
+    why: (plan) =>
+      plan.inputs.evalMode === 'online-offline'
+        ? 'Runs CI/CD regression simulations and asynchronously scores sampled Cloud Trace spans every 10 minutes.'
+        : 'Runs simulated conversations and scores multi-turn task success and tool use.',
+    sources: (plan) =>
+      plan.inputs.evalMode === 'online-offline'
+        ? [
+            'eval-cmd-run-inference',
+            'eval-cmd-evaluate',
+            'alt-eval-genai-client',
+            'eval-telemetry-required',
+            'eval-adk-env',
+            'eval-online-what',
+            'eval-online-loop',
+            'eval-online-outputs',
+            'eval-online-privilege',
+            'eval-cmd-alert-metric',
+            ...(plan.multiRegionActive ? /** @type {SourceId[]} */ (['eval-online-regional-resource']) : []),
+          ]
+        : ['eval-cmd-run-inference', 'eval-cmd-evaluate', 'alt-eval-genai-client', 'eval-telemetry-required', 'eval-adk-env'],
+    fixedAtCreate: false,
+  },
+  {
+    id: 'oss-eval-ci',
+    parts: [],
+    pillars: ['eval'],
+    title: (plan) =>
+      pillarOpt(plan, 'eval') === 'eval-hybrid-vertex-oss'
+        ? 'Configure Hybrid CI/CD evaluation (RAGAS / DeepEval + regional Vertex AI judge)'
+        : 'Configure Open-Source CI/CD evaluation (RAGAS / DeepEval with regional Gemini judge)',
+    when: (plan) =>
+      active(plan, 'eval-engine') &&
+      (pillarOpt(plan, 'eval') === 'eval-byo-oss' || pillarOpt(plan, 'eval') === 'eval-hybrid-vertex-oss'),
+    scope: 'agent',
+    after: ['deploy', 'cloudrun-deploy', 'genai-eval'],
+    why: 'Runs RAGAS or DeepEval Retrieval-Augmented Generation (RAG) assertions in Continuous Integration / Continuous Delivery (CI/CD) using a regional Vertex AI Gemini judge.',
+    sources: ['eval-offline-what', 'c-eval-oss', 'c-eval-hybrid', 'c-eval-ci-gate'],
+    fixedAtCreate: false,
+  },
+  {
+    id: 'multiregion-failover',
+    parts: [],
+    pillars: ['resilience', 'deploy', 'gateway'],
+    title: (plan) => `Configure dual-region failover (${plan.inputs.region} and ${secondaryRegion(plan)})`,
+    when: (plan) => plan.multiRegionActive,
+    scope: 'project',
+    after: [
+      'deploy',
+      'cloudrun-deploy',
+      'gateway-in',
+      'gateway-out',
+      'armor-template',
+      'armor-attach',
+      'auth-provider',
+      'access-policy',
+      'alb-armor-ingress',
+      'gke-ha-ingress',
+      'apigee-gateway',
+      'memory-sessions',
+    ],
+    why: 'Pairs primary and standby regional deployments behind global load balancing and durable state for cross-region failover.',
+    sources: multiregionFailoverSources,
     fixedAtCreate: false,
   },
   {
@@ -634,17 +1077,23 @@ export const CATALOGUE = Object.freeze([
     id: 'enforce',
     parts: ['gatewayOut'],
     pillars: ['gateway'],
-    title: () => 'Switch the egress gateway from watch-only to enforcing',
-    when: (plan) => plan.watchOnly,
+    title: (plan) =>
+      plan.multiRegionActive
+        ? withDualRegion(plan, 'Enforce egress gateways')
+        : 'Switch the egress gateway from watch-only to enforcing',
+    when: (plan) => plan.watchOnly && has(plan, 'identity'),
     scope: 'project',
     after: ['verify'],
-    why: 'Only after the logs show that every call the agent needs is allowed.',
+    why: (plan) =>
+      plan.multiRegionActive
+        ? 'Switches both primary and standby egress gateways from watch-only to enforcing after logs verify all allowed traffic.'
+        : 'Only after the logs show that every call the agent needs is allowed.',
     sources: ['dry-discover-endpoints', 'dry-iap-enforce-by-removing'],
     fixedAtCreate: false,
   },
 ]);
 
-/** All 38 StepIds in catalogue order. @type {readonly StepId[]} */
+/** All 41 StepIds in catalogue order. @type {readonly StepId[]} */
 export const STEP_IDS = Object.freeze(CATALOGUE.map((entry) => entry.id));
 
 /**
@@ -752,18 +1201,6 @@ gcloud projects add-iam-policy-binding AGENT_RUNTIME_PROJECT_ID \
     --role=roles/modelarmor.calloutUser
 gcloud projects add-iam-policy-binding MODEL_ARMOR_PROJECT_ID \
     --member=serviceAccount:service-AGENT_RUNTIME_PROJECT_NUMBER@gcp-sa-aiplatform-re.iam.gserviceaccount.com \
-    --role=roles/modelarmor.user
-`);
-t('roles.armor-out', 'roles', 'gcloud', ['arm-cmd-role-egress-callout', 'arm-cmd-role-egress-consumer', 'arm-cmd-role-egress-user'], raw`
-# Screening at the exit door: roles for the Service Extensions service agent.
-gcloud projects add-iam-policy-binding GATEWAY_PROJECT_ID \
-    --member=serviceAccount:service-GATEWAY_PROJECT_NUMBER@gcp-sa-dep.iam.gserviceaccount.com \
-    --role=roles/modelarmor.calloutUser
-gcloud projects add-iam-policy-binding GATEWAY_PROJECT_ID \
-    --member=serviceAccount:service-GATEWAY_PROJECT_NUMBER@gcp-sa-dep.iam.gserviceaccount.com \
-    --role=roles/serviceusage.serviceUsageConsumer
-gcloud projects add-iam-policy-binding MODEL_ARMOR_PROJECT_ID \
-    --member=serviceAccount:service-GATEWAY_PROJECT_NUMBER@gcp-sa-dep.iam.gserviceaccount.com \
     --role=roles/modelarmor.user
 `);
 t('roles.governance', 'roles', 'gcloud', ['gov-cmd-project-num', 'gov-cmd-service-identity', 'gov-cmd-role-network-admin', 'gov-cmd-role-dns-admin'], raw`
@@ -912,6 +1349,25 @@ gcloud network-services agent-gateways import AGENT_GATEWAY_NAME \
 `);
 
 // --- armor-attach
+t('armor-attach.describe-sa', 'armor-attach', 'gcloud', ['az-cmd-ma-describe-sa'], raw`
+# Retrieve the Google-managed tenant Service Extensions service account for the egress gateway.
+gcloud network-services agent-gateways describe AGENT_GATEWAY_NAME \
+    --location=LOCATION \
+    --project=PROJECT_ID \
+    --format="value(agentGatewayCard.serviceExtensionsServiceAccount)"
+`);
+t('armor-attach.roles-out', 'armor-attach', 'gcloud', ['arm-cmd-role-egress-callout', 'arm-cmd-role-egress-consumer', 'arm-cmd-role-egress-user'], raw`
+# Screening at the exit door: roles for the Service Extensions tenant service agent from describe above.
+gcloud projects add-iam-policy-binding GATEWAY_PROJECT_ID \
+    --member=serviceAccount:service-TENANT_PROJECT_NUMBER@gcp-sa-dep.iam.gserviceaccount.com \
+    --role=roles/modelarmor.calloutUser
+gcloud projects add-iam-policy-binding GATEWAY_PROJECT_ID \
+    --member=serviceAccount:service-TENANT_PROJECT_NUMBER@gcp-sa-dep.iam.gserviceaccount.com \
+    --role=roles/serviceusage.serviceUsageConsumer
+gcloud projects add-iam-policy-binding MODEL_ARMOR_PROJECT_ID \
+    --member=serviceAccount:service-TENANT_PROJECT_NUMBER@gcp-sa-dep.iam.gserviceaccount.com \
+    --role=roles/modelarmor.user
+`);
 t('armor-attach.ext', 'armor-attach', 'file', ['az-cmd-ma-ext', 'az-cmd-ma-ext-templates'], raw`
 name: my-ma-content-authz-ext
 service: modelarmor.LOCATION.rep.googleapis.com
@@ -966,6 +1422,13 @@ t('armor-attach.policy-import', 'armor-attach', 'gcloud', ['az-cmd-ma-policy-imp
 gcloud network-security authz-policies import my-ma-content-authz-policy \
   --source=ma-content-authz-policy.yaml \
   --location=LOCATION
+`);
+t('armor-attach.floor-settings', 'armor-attach', 'gcloud', ['arm-cmd-floor-enable', 'arm-cmd-floor-block'], raw`
+# Native Gemini model calls bypass the egress gateway; enable project floor settings inline screening:
+gcloud model-armor floorsettings update \
+    --full-uri=projects/PROJECT_ID/locations/global/floorSetting \
+    --add-integrated-services=VERTEX_AI \
+    --vertex-ai-enforcement-type=INSPECT_AND_BLOCK
 `);
 
 // --- auth-provider
@@ -1170,6 +1633,17 @@ t('eval.alert', 'byo-siem-export', 'gcloud', ['eval-cmd-alert-policy'], raw`
 # Optional: create a Cloud Monitoring quality alert alongside SIEM log export.
 gcloud monitoring policies create --policy-from-file="policy.yaml"
 `);
+t('eval.ragas', 'oss-eval-ci', 'python', ['eval-offline-what'], raw`
+# Offline evaluation allows you to measure the performance, safety, and quality of your agents by analyzing historical data captured during development or production.
+# Customer BYO CI/CD snippet (not in Google Cloud docs): JUDGE_REASON
+from langchain_google_vertexai import ChatVertexAI, VertexAIEmbeddings
+from ragas import evaluate as ragas_evaluate
+from ragas.metrics import context_precision, context_recall, faithfulness
+
+judge_llm = ChatVertexAI(model_name="gemini-2.5-flash", project=GCP_PROJECT, location=JUDGE_LOCATION)
+judge_embeddings = VertexAIEmbeddings(model_name="text-embedding-005", project=GCP_PROJECT, location=JUDGE_LOCATION)
+ragas_result = ragas_evaluate(dataset=eval_dataset, metrics=[faithfulness, context_precision, context_recall], llm=judge_llm, embeddings=judge_embeddings)
+`);
 
 // --- v3 enterprise workbench templates (memory-sessions, sandbox-env)
 t('ses.create-instance', 'memory-sessions', 'python', ['ses-cmd-create-instance'], raw`
@@ -1331,6 +1805,25 @@ t('access.rules-open', 'access-policy', 'file', ['uap-cmd-rule-json', 'id-cmd-pr
     }
   }
 `, 'agent-access-policy.json');
+t('access.rules-open-mr', 'access-policy', 'file', ['uap-cmd-rule-json', 'id-cmd-principal-runtime', 'gw-cmd-allowlist-1', 'gw-cmd-allowlist-2', 'gw-cmd-allowlist-3'], raw`
+[
+  {
+    "description": "Allow both regional agent runtimes to reach Google's own hosts and model",
+    "effect": "ALLOW",
+    "principals": [
+      "principal://agents.global.org-ORGANIZATION_ID.system.id.goog/resources/aiplatform/projects/PROJECT_NUMBER/locations/LOCATION/reasoningEngines/AGENT_ENGINE_ID",
+      "principal://agents.global.org-ORGANIZATION_ID.system.id.goog/resources/aiplatform/projects/PROJECT_NUMBER/locations/SECONDARY_REGION/reasoningEngines/STANDBY_AGENT_ENGINE_ID"
+    ],
+    "operation": {
+      "permissions": ["iap.googleapis.com/resources.egressViaIAP"]
+    },
+    "conditions": {
+      "iap.googleapis.com": {
+        "expression": "((destination.is_registered == false) && (destination.unregistered.host in ['agentregistry.googleapis.com', 'logging.googleapis.com', 'logging.mtls.googleapis.com', 'telemetry.googleapis.com', 'telemetry.mtls.googleapis.com', 'cloudtrace.googleapis.com', 'cloudtrace.mtls.googleapis.com', 'monitoring.googleapis.com', 'monitoring.mtls.googleapis.com', 'secretmanager.googleapis.com', 'secretmanager.mtls.googleapis.com', 'cloudresourcemanager.googleapis.com', 'cloudresourcemanager.mtls.googleapis.com', 'iamcredentials.googleapis.com', 'iamcredentials.mtls.googleapis.com', 'aiplatform.googleapis.com', 'aiplatform.mtls.googleapis.com', 'REGION-aiplatform.googleapis.com', 'REGION-aiplatform.mtls.googleapis.com', 'aiplatform.REGION.rep.googleapis.com'])) || ((destination.is_registered == false) && (destination.unregistered.host in ['SECONDARY_REGION-aiplatform.googleapis.com', 'SECONDARY_REGION-aiplatform.mtls.googleapis.com', 'aiplatform.SECONDARY_REGION.rep.googleapis.com']))"
+      }
+    }
+  }
+`, 'agent-access-policy.json');
 t('access.rules-listed', 'access-policy', 'file', ['uap-cmd-rule-json', 'id-cmd-principal-runtime', 'uap-cmd-expr-registry'], raw`
   ,
   {
@@ -1345,6 +1838,25 @@ t('access.rules-listed', 'access-policy', 'file', ['uap-cmd-rule-json', 'id-cmd-
     "conditions": {
       "iap.googleapis.com": {
         "expression": "destination.is_registered == true && destination.agent_registry.location == 'us-central1'"
+      }
+    }
+  }
+`, 'agent-access-policy.json');
+t('access.rules-listed-mr', 'access-policy', 'file', ['uap-cmd-rule-json', 'id-cmd-principal-runtime', 'uap-cmd-expr-registry'], raw`
+  ,
+  {
+    "description": "Allow both regional agent runtimes to reach primary and standby approved destinations",
+    "effect": "ALLOW",
+    "principals": [
+      "principal://agents.global.org-ORGANIZATION_ID.system.id.goog/resources/aiplatform/projects/PROJECT_NUMBER/locations/LOCATION/reasoningEngines/AGENT_ENGINE_ID",
+      "principal://agents.global.org-ORGANIZATION_ID.system.id.goog/resources/aiplatform/projects/PROJECT_NUMBER/locations/SECONDARY_REGION/reasoningEngines/STANDBY_AGENT_ENGINE_ID"
+    ],
+    "operation": {
+      "permissions": ["iap.googleapis.com/resources.egressViaIAP"]
+    },
+    "conditions": {
+      "iap.googleapis.com": {
+        "expression": "(destination.is_registered == true && destination.agent_registry.location == 'us-central1') || (destination.is_registered == true && destination.agent_registry.location == 'SECONDARY_REGION')"
       }
     }
   }
@@ -1384,6 +1896,12 @@ gcloud RESOURCE_TYPE add-iam-policy-binding RESOURCE_ID \
     --member="principal://agents.global.org-ORGANIZATION_ID.system.id.goog/resources/aiplatform/projects/PROJECT_NUMBER/locations/LOCATION/reasoningEngines/AGENT_ENGINE_ID" \
     --role="ROLE_NAME" \
 # (the page prints a trailing backslash after the role; nothing follows it)
+`);
+t('grant-data.principalset', 'grant-data', 'gcloud', ['id-cmd-principalset-project'], raw`
+# Dual-region Runtime: grant IAM data roles once using the project-wide agent principalSet:// covering both regions.
+gcloud RESOURCE_TYPE add-iam-policy-binding RESOURCE_ID \
+    --member="principalSet://agents.global.org-ORGANIZATION_ID.system.id.goog/attribute.platformContainer/aiplatform/projects/PROJECT_NUMBER" \
+    --role="ROLE_NAME"
 `);
 
 // --- governance-engine
@@ -1599,7 +2117,7 @@ export const NOTES = Object.freeze({
     sources: ['id-cmd-cloud-run-flags'],
   },
   'deploy.cloudrun-registry': {
-    text: 'Add this flag to the deploy command to list it in Agent Registry: --functional-type=agent.',
+    text: 'Add this flag to the deploy command to register it in Agent Registry: --functional-type=agent.',
     sources: ['reg-cmd-cloud-run-agent-flag'],
   },
   'deploy.gke-identity': {
@@ -1607,12 +2125,16 @@ export const NOTES = Object.freeze({
     sources: ['id-cmd-gke-annotation'],
   },
   'deploy.gke-registry': {
-    text: 'Add this label to the pod template to list it in Agent Registry: registry.gke.io/functional-type: "AGENT".',
+    text: 'Add this label to the pod template to register it in Agent Registry: registry.gke.io/functional-type: "AGENT".',
     sources: ['reg-cmd-gke-agent-label'],
   },
   'publish.share': {
     text: 'To let people use the agent in the Gemini Enterprise web app, share it with them. The page links to the steps.',
     sources: ['ge-share'],
+  },
+  'publish.dual-region': {
+    text: 'Gemini Enterprise provisionedReasoningEngine registers a single ReasoningEngine (${PRIMARY_REGION} or ${SECONDARY_REGION}). For multi-region failover, register an Agent-to-Agent (A2A) or custom HTTP endpoint (Preview) fronted by Global External Application Load Balancer and the Cloud Run facade.',
+    sources: ['ge-cmd-register-body', 'ge-a2a-any-host', 'ha-alb-serverless-neg', 'ha-run-multiregion-purpose'],
   },
   'publish.a2a': {
     text: 'Register it as an A2A agent (Preview). See the page for the steps.',
@@ -1650,6 +2172,10 @@ export const NOTES = Object.freeze({
     text: 'The documentation gives no single command for this step. Configure GKE Ingress or GKE Gateway backed by regional GKE clusters with a global external Application Load Balancer (at least 99.99% SLA) and Google Cloud Armor (at least 99.99% globally-scoped SLA) instead of Cloud Run serverless Network Endpoint Groups.',
     sources: ['ha-gke-regional-ha', 'alt-gw-cloud-armor', 'ha-lb-sla', 'ha-armor-sla'],
   },
+  'v2.alb-armor-ingress-proxy': {
+    text: 'The documentation gives no single command for this step. Configure a global external Application Load Balancer (at least 99.99% SLA) and Google Cloud Armor (at least 99.99% globally-scoped SLA) in front of your regional proxy endpoints.',
+    sources: ['alt-gw-cloud-armor', 'ha-lb-sla', 'ha-armor-sla'],
+  },
   'v2.alb-failover': {
     text: 'Configure Cloud Run service health with Serverless NEGs for automated cross-region failover and failback.',
     sources: ['ha-run-failover-health'],
@@ -1667,12 +2193,24 @@ export const NOTES = Object.freeze({
     sources: ['ha-gke-mc-gateway', 'ha-lb-sla'],
   },
   'v2.apigee-gateway-extproc': {
-    text: 'Connect the Apigee extension processor to your outbound Agent Gateway in the same region (not supported on client-to-agent gateways) for REST-to-MCP translation, token quotas, and SanitizeUserPrompt policies.',
-    sources: ['alt-gw-apigee-extproc', 'alt-gw-apigee-when', 'alt-gw-apigee-sanitize-prompt', 'alt-gw-apigee-token-quota'],
+    text: 'Attach Apigee as an out-of-band authorization extension (ext_proc) on your same-region outbound Agent Gateway; client-to-agent gateways support only one content-inspection policy (CONTENT_AUTHZ). Configure a dedicated extension-enabled Apigee environment without a target backend, plus a Private Service Connect (PSC) endpoint, network attachment, and private DNS zone. Create an authorization extension (AuthzExtension) with request and response bodies enabled, plus scoped content-inspection rules (AuthzPolicy using CONTENT_AUTHZ and deployment ?serviceAccount= for Google API calls). Supports rate quotas (Quota), burst smoothing (SpikeArrest), credential checks (VerifyAPIKey and OAuthV2), header transforms (AssignMessage and ExtractVariables), and model-scoped prompt screening (SanitizeUserPrompt) or caching. Agent Gateway still calls backends directly without REST-to-MCP translation (at most four egress authorization policies; enforce Model Armor at one layer only).',
+    sources: ['alt-gw-apigee-extproc', 'apigee-extproc-no-forward', 'apigee-extproc-policies-supported', 'gw-egress-max-4-policies', 'arm-one-layer'],
   },
   'v2.apigee-gateway-standalone': {
-    text: 'Deploy Apigee at the public or partner API boundary (at least 99.99% SLA in 2+ regions with a dual-region, multi-regional, or global Cloud KMS key; at least 99.9% otherwise) with SanitizeUserPrompt, SanitizeModelResponse, and LLMTokenQuota policies.',
+    text: 'Deploy Apigee at the public or partner API boundary (at least 99.99% SLA in 2+ regions with a dual-region, multi-regional, or global Cloud KMS key; at least 99.9% otherwise) with prompt screening (SanitizeUserPrompt), response screening (SanitizeModelResponse), and token limits (LLMTokenQuota).',
     sources: ['alt-gw-apigee-frontend-or-alb', 'alt-gw-apigee-when', 'alt-gw-apigee-sanitize-prompt', 'alt-gw-apigee-sanitize-response', 'alt-gw-apigee-token-quota', 'ha-apigee-sla'],
+  },
+  'v2.apigee-mcp-proxy': {
+    text: 'Deploy the MCP Discovery proxy (ORG_NAME.mcp.apigee.internal target in SaaS or app=apigee-mcp-server on Hybrid) in a full-featured Apigee environment (Comprehensive). Match the OpenAPI 3.0 endpoint URL (servers.url) to the environment group hostname and assign a deployment service account. Inspect incoming JSON-RPC messages (ParsePayload for JSON-RPC 2.0 and MCP) before credential and quota checks (VerifyAPIKey, OAuthV2, Quota). Group tools in API products (payloadOperationGroup) so Apigee automatically filters the tool list (tools/list). GET Server-Sent Events (SSE) streams return HTTP 405, and API hub insights is unavailable for MCP APIs under VPC-SC. Note potential MCP capacity limits in europe-central2, europe-southwest1, europe-west9, and me-central2.',
+    sources: ['apigee-mcp-discovery-proxy', 'apigee-mcp-product-filter', 'apigee-mcp-capacity-regions'],
+  },
+  'v2.apigee-backend-auth': {
+    text: 'On the Apigee backend connection (TargetEndpoint Authentication), mint an OIDC or OAuth token (GoogleIDToken or GoogleAccessToken) using the proxy deployment service account. Enforce Model Armor at one layer only (Agent Gateway or Apigee, not both). Blueprint convention (not in Google Cloud docs): lock VPC firewalls, Cloud Run IAM, or mutual TLS so backends accept only Apigee callers.',
+    sources: ['apigee-google-auth-target', 'arm-one-layer', 'c-apigee-backend-only'],
+  },
+  'v2.apigee-obo-passthrough': {
+    text: 'Blueprint convention (not in Google Cloud docs): Apigee terminates agent calls and sends its own proxy service account token by default. Validate and forward an end-user OAuth or OIDC assertion to downstream backends when per-user Access Control Lists (ACLs) or Row-Level Security (RLS) apply. Cookie gotcha: any cookie tool argument replaces the Cookie header as a whole with the bound cookies alone.',
+    sources: ['c-apigee-obo-passthrough', 'apigee-google-auth-target', 'apigee-mcp-cookie-gotcha'],
   },
   'v2.secret-manager': {
     text: 'Store external API keys and credentials in Secret Manager (99.95% SLA) as global or regional secrets and grant your runtime service identity access.',
@@ -1683,7 +2221,7 @@ export const NOTES = Object.freeze({
     sources: ['rt-secret-same-project'],
   },
   'v2.direct-armor-note': {
-    text: 'Call the regional Model Armor sanitizeUserPrompt and sanitizeModelResponse endpoints directly from your application (real-time streaming supports unlimited tokens; buffered streaming supports up to 10,000 tokens).',
+    text: 'Call the regional Model Armor sanitizeUserPrompt and sanitizeModelResponse endpoints directly from your Compute application code (real-time streaming supports unlimited tokens; buffered streaming supports up to 10,000 tokens).',
     sources: ['alt-arm-direct-streaming', 'alt-arm-direct-sanitize-prompt'],
   },
   'v2.otlp-telemetry': {
@@ -1698,6 +2236,21 @@ export const NOTES = Object.freeze({
     text: 'Use the Vertex AI Gen AI evaluation service (client.evals) to evaluate generative AI models and arbitrary inference outputs with adaptive rubrics.',
     sources: ['alt-eval-genai-client', 'eval-api'],
   },
+  'v2.genai-online-monitor': {
+    text: 'Online Trace Monitor (async ~10-minute loop off the live request path): (1) Enable Cloud Trace with OpenTelemetry gen_ai.* spans (ADK: OTEL_SEMCONV_STABILITY_OPT_IN="gen_ai_latest_experimental", OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT="EVENT_ONLY"). (2) Set Online Monitor trace filters, sampling percentage, and max samples per run; results export to Cloud Logging and Cloud Monitoring. (3) Alert on aiplatform.googleapis.com/online_evaluator/scores with gcloud monitoring policies create --policy-from-file="policy.yaml". (4) Restrict OnlineEvaluator creation to project admins because the project service agent (P4SA) can attach to any agent in the project. Console UI targets Agent Runtime; non-Runtime hosts export OTLP traces by convention.',
+    sources: [
+      'eval-online-needs-trace',
+      'eval-online-what',
+      'eval-online-loop',
+      'eval-online-outputs',
+      'eval-cmd-alert-metric',
+      'eval-cmd-alert-policy',
+      'eval-online-privilege',
+      'eval-telemetry-required',
+      'eval-adk-env',
+      'c-eval-online-non-runtime',
+    ],
+  },
   'v2.wif-external': {
     text: 'Configure external Workload Identity Federation for AWS, Azure, Active Directory, GitHub/GitLab, OIDC/SAML 2.0 identity providers, or X.509 client certificates so workloads access Google Cloud without service account keys.',
     sources: ['alt-id-wif-external'],
@@ -1705,6 +2258,38 @@ export const NOTES = Object.freeze({
   'access.global-mcp': {
     text: "Google Cloud remote tool servers (Model Context Protocol, MCP) are registered only in the global location rather than a single region, so include destination.agent_registry.location == 'global' alongside '${REGION}' when allowing them.",
     sources: ['reg-google-mcp-global', 'uap-cmd-expr-registry'],
+  },
+  'access.vertex-search': {
+    text: 'When Agent Search is enabled behind a default-deny egress gateway, allowlist the Discovery Engine API (Agent Search) endpoint in your access policy.',
+    sources: ['rag-search-grounding', 'gw-egress-default-deny'],
+  },
+  'access.vertex-search-vpcsc': {
+    text: 'When Agent Search is enabled behind a default-deny egress gateway inside a perimeter, allowlist discoveryengine.googleapis.com in your access policy.',
+    sources: ['rag-search-vpcsc', 'gw-egress-default-deny'],
+  },
+  'access.google-apis': {
+    text: 'Egress gateway applies default-deny behavior beyond the listed platform endpoints. For Google Cloud data calls, allowlist every Google API host the agent calls in this access policy and confirm in watch-only mode before enforcing.',
+    sources: ['gw-egress-default-deny', 'gw-essential-endpoints', 'gw-498-on-bind'],
+  },
+  'access.apigee-proxy-only': {
+    text: 'Because tools and APIs are fronted by in-path Apigee, allowlist the Apigee proxy hostname in this access policy instead of direct backend hosts.',
+    sources: ['gw-egress-default-deny', 'apigee-mcp-discovery-proxy', 'c-apigee-backend-only'],
+  },
+  'access.apigee-extproc-scope': {
+    text: 'The out-of-band Apigee check (ext_proc) returns verdicts without forwarding traffic, so keep backend hosts allowlisted in this policy. Egress gateways support at most four authorization policies, evaluating access rules (REQUEST_AUTHZ) before content inspection (CONTENT_AUTHZ).',
+    sources: ['apigee-extproc-no-forward', 'gw-egress-max-4-policies'],
+  },
+  'register.apigee-mcp-sync': {
+    text: 'Apigee API hub auto-synchronization of MCP Discovery proxies (Style: MCP, single-version deployments) into Agent Registry is in Preview. If Preview is off, register the Apigee proxy URL manually in Agent Registry instead of backend hosts.',
+    sources: ['apigee-hub-registry-preview', 'reg-directory', 'apigee-mcp-discovery-proxy'],
+  },
+  'access.dual-region': {
+    text: 'Authorizes both primary ${PRIMARY_REGION} and standby ${SECONDARY_REGION} Agent Runtime principals and registry locations in one global IAM access policy (location global), then binds each regional egress gateway.',
+    sources: ['uap-cmd-bind', 'ha-rt-multiregion-endpoints', 'id-cmd-principal-runtime'],
+  },
+  'grant-data.multiregion-principalset': {
+    text: 'Grant IAM data roles once to the project-wide agent principalSet:// (covering both primary ${PRIMARY_REGION} and standby ${SECONDARY_REGION} Agent Runtime instances) instead of duplicating per-region agent principals.',
+    sources: ['id-principalset', 'id-cmd-principalset-project'],
   },
   'grant-data.cloudrun': {
     text: 'Grant least-privilege IAM data roles (such as BigQuery or Vertex AI Search reader roles) to a dedicated custom Cloud Run service account rather than the Compute Engine default service account (which can hold Editor).',
@@ -1735,16 +2320,42 @@ export const NOTES = Object.freeze({
     sources: ['byo-idp-workforce', 'byo-idp-workforce-vs-workload', 'alt-id-wif-external'],
   },
   'v3.pt-gemini': {
-    text: 'Reserve a fixed-term Gemini Provisioned Throughput subscription for predictable production capacity; deploy a single us or eu multi-region commitment when covering multiple regions inside one jurisdiction.',
+    text: 'Reserve a fixed-term Gemini Provisioned Throughput (PT) subscription for predictable production capacity; deploy a single us or eu multi-region commitment when covering multiple regions inside one jurisdiction.',
     sources: ['mod-pt-overview', 'mod-pt-multiregion'],
+  },
+  'v3.pt-gemini-regional': {
+    text: 'Regional Provisioned Throughput (PT): single-region commitments reserve capacity in both primary ${PRIMARY_REGION} and standby ${SECONDARY_REGION}. Multi-region us or eu commitments are unavailable under single-region residency, VPC Service Controls, or outside US/EU. Pay-as-you-go (PAYG) endpoints need no standby capacity reservation.',
+    sources: ['mod-pt-overview', 'mod-pt-when', 'mod-pt-multiregion'],
+  },
+  'v3.pt-gemini-multiregion-once': {
+    text: 'Multi-region Provisioned Throughput (PT): deploy one shared us or eu multi-region PT commitment once across primary ${PRIMARY_REGION} and standby ${SECONDARY_REGION} to eliminate regional silos. Private Google Access (PGA) is unsupported on multi-region model endpoints, so use Private Service Connect (PSC) for private connectivity. Pay-as-you-go (PAYG) endpoints need no standby capacity reservation.',
+    sources: ['mod-pt-overview', 'mod-pt-multiregion', 'mod-multiregion-psc'],
   },
   'v3.pt-garden-3p': {
     text: 'Enable project-specific Google Cloud Marketplace entitlements for serverless Model Garden partner APIs (such as Anthropic Claude), and optionally set a Model Garden organization policy to allow vetted models and deny all others.',
     sources: ['mod-claude-maas', 'mod-claude-entitlement', 'mod-garden-org-policy'],
   },
-  'v3.memory-external-dr': {
-    text: 'Customer-engineered DR state guidance: Agent Runtime, Sessions, and Memory Bank have no documented cross-region backup, restore, or active-active failover APIs. Provision a multi-regional Cloud Spanner (>=99.999% SLA) or Firestore Multi-Region (>=99.999% SLA) store for Tier 1 durable session continuity.',
-    sources: ['ha-spanner-sla', 'ha-firestore-sla', 'c-rt-no-dr-docs'],
+  'v3.memory-external-dr-mr': {
+    text: 'Agent Platform Sessions supports us, eu, and global endpoints, yet lacks a published SLA and documented cross-region backup APIs. Multi-regional Runtime also disables Customer-Managed Encryption Keys (CMEK), so Tier 1 uses an external multi-region store. For Agent Development Kit (ADK) conversation sessions, use FirestoreSessionService on Firestore Multi-Region ${FIRESTORE_CONFIG} (>=99.999% SLA). Use Cloud Spanner (${SPANNER_CONFIGS}, >=99.999% SLA) for transactional business state.${RESIDENCY_NOTE} Blueprint convention (not in Google Cloud docs): separate session history from transactional business state.',
+    sources: [
+      'ha-rt-multiregion-endpoints',
+      'ha-vertex-sla-covered',
+      'cmek-no-multiregion-runtime',
+      'ses-firestore-adk',
+      'ha-spanner-sla',
+      'ha-firestore-sla',
+      'c-rt-no-dr-docs',
+    ],
+  },
+  'v3.memory-external-dr-regional': {
+    text: 'Agent Platform Sessions lacks a published SLA and documented cross-region backup APIs, so Tier 1 uses an external durable store. Use regional Cloud Spanner (>=99.99% regional SLA, excluding Stockholm >=99.95%) and Agent Development Kit (ADK) FirestoreSessionService (>=99.99% regional SLA) with standby replication. Blueprint convention (not in Google Cloud docs): separate session history from transactional business state.',
+    sources: [
+      'ha-vertex-sla-covered',
+      'ses-firestore-adk',
+      'ha-spanner-sla',
+      'ha-firestore-sla',
+      'c-rt-no-dr-docs',
+    ],
   },
   'v3.sandbox-note': {
     text: 'Computer Use and Shell sandboxes are GA; custom-container sandboxes are also supported. Sandboxes do not inherit parent agent identity credentials, emit no audit logs for inner container processes, and need Private Service Connect interface plus Cloud NAT and Cloud NGFW or Secure Web Proxy for domain allowlisting.',
@@ -1759,7 +2370,11 @@ export const NOTES = Object.freeze({
     sources: ['rag-overview', 'rag-regions-allowlist', 'rag-security-controls', 'rag-cmek-limitations', 'rag-vector-db-choices', 'rag-manageddb-spanner'],
   },
   'v3.rag-vertex-search': {
-    text: 'The documentation gives no single CLI command for end-to-end setup. Grant roles/discoveryengine.viewer for Grounding with Agent Search (formerly Vertex AI Search; up to 10 data sources, 99.9% Service Level Agreement (SLA)) in global, us, or eu locations with Customer-Managed Encryption Keys (CMEK) and VPC Service Controls, and enable Preview workforce identity Access Control Lists (ACLs) to filter user-visible documents.',
+    text: 'The documentation gives no single CLI command for end-to-end setup. Grant roles/discoveryengine.viewer for Grounding with Agent Search (formerly Vertex AI Search; up to 10 data sources, 99.9% Service Level Agreement (SLA)) in global, us, or eu locations with Customer-Managed Encryption Keys (CMEK), allowlist the Discovery Engine API when using a default-deny egress gateway, and enable Preview workforce identity Access Control Lists (ACLs) to filter user-visible documents.',
+    sources: ['rag-search-rename', 'rag-search-grounding', 'rag-search-acl', 'rag-search-locations', 'rag-search-cmek', 'rag-search-sla'],
+  },
+  'v3.rag-vertex-search-vpcsc': {
+    text: 'The documentation gives no single CLI command for end-to-end setup. Grant roles/discoveryengine.viewer for Grounding with Agent Search (formerly Vertex AI Search; up to 10 data sources, 99.9% Service Level Agreement (SLA)) in global, us, or eu locations with Customer-Managed Encryption Keys (CMEK) and VPC Service Controls, allowlist discoveryengine.googleapis.com when using a default-deny egress gateway, and enable Preview workforce identity Access Control Lists (ACLs) to filter user-visible documents.',
     sources: ['rag-search-rename', 'rag-search-grounding', 'rag-search-acl', 'rag-search-locations', 'rag-search-cmek', 'rag-search-vpcsc', 'rag-search-sla'],
   },
   'v3.rag-google-search': {
@@ -1769,6 +2384,191 @@ export const NOTES = Object.freeze({
   'v3.rag-byo-vector': {
     text: 'The documentation gives no single CLI command for this step. Use AlloyDB ScaNN (lower index build time, smaller memory, and higher throughput than graph indexes) with pgvector, Cloud SQL pgvector (0.8.5 on PostgreSQL 13+), or Cloud Spanner Enterprise/Enterprise Plus exact k-nearest neighbor (KNN) and approximate nearest neighbor (ANN) vector indexes when Retrieval-Augmented Generation (RAG) joins operational SQL tables.',
     sources: ['rag-byo-alloydb-pgvector', 'rag-byo-alloydb-scann', 'rag-byo-cloudsql-pgvector', 'rag-byo-spanner-vector'],
+  },
+  'v3.byo-vector-external': {
+    text: 'Customer BYO external vector store (not inside Google Cloud): Vertex AI Retrieval-Augmented Generation (RAG) Engine supports Pinecone (GA) or Weaviate (Preview) via RagVectorDbConfig, or connect directly from your agent. Allowlist the vector endpoint in Agent Gateway or Secure Web Proxy (SWP), store credentials in Secret Manager or Auth Manager, and review Data Residency, VPC Service Controls, and HIPAA boundaries before indexing.',
+    sources: ['rag-vector-db-choices', 'gw-egress-default-deny', 'alt-sec-secret-manager', 'c-ext-vector-egress'],
+  },
+  'v3.oss-eval': {
+    text: 'Customer BYO Continuous Integration / Continuous Delivery (CI/CD) snippet (not in Google Cloud docs): RAGAS, DeepEval, TruLens, and Promptfoo score Retrieval-Augmented Generation (RAG) faithfulness, context precision, and recall offline rather than alerting on live Cloud Trace telemetry. Route the Vertex AI Gemini judge to a supported regional, multi-region, or global endpoint matching your residency rules, and pair with Vertex AI Agent Evaluation when online production monitors are needed.',
+    sources: ['eval-offline-what', 'c-eval-oss', 'c-eval-hybrid', 'c-eval-oss-online-gap', 'c-eval-ci-gate'],
+  },
+  'armor.direct-gemini-failclosed': {
+    text: 'Agent Gateway Model Armor screens client and tool traffic, not native Gemini calls, and the built-in Gemini integration fails open. For sensitive, regulated, or untrusted traffic, call regional Model Armor REST sanitizeUserPrompt and sanitizeModelResponse endpoints directly from agent code wrapped in fail-closed error handling so prompts and responses never continue unscreened.',
+    sources: [
+      'arm-egress-llm-openai',
+      'arm-direct-generatecontent',
+      'arm-direct-fail-open',
+      'alt-arm-direct-sanitize-prompt',
+      'alt-arm-direct-sanitize-response',
+    ],
+  },
+  'armor.floor-settings': {
+    text: 'Gateway Model Armor screens OpenAI-format external model traffic rather than native Gemini calls. Project floor settings can apply Model Armor inline to Gemini models and Google Cloud Model Context Protocol (MCP) servers. Floor settings scan text only (no document or image screening) and default to INSPECT_ONLY mode unless switched to block.',
+    sources: ['arm-floor-inline', 'arm-floor-text-only', 'arm-floor-default-inspect', 'arm-egress-llm-openai'],
+  },
+  'auth-provider.regional-endpoints': {
+    text: 'In ${REGION}, Agent Identity Regional endpoint support is No (Yes only in us-central1, us-east1, us-east4, us-east7, us-west1, us-west8, and us or eu multi-regions). Auth providers are not supported in global. Pass --location matching your registered Model Context Protocol (MCP) server and Agent Registry client, or use us or eu multi-region for regional endpoint support.',
+    sources: ['id-regional-endpoints', 'am-no-global', 'am-same-region', 'am-cmd-create-api-key', 'am-cmd-create-3lo'],
+  },
+  'v3.vpcsc-perimeter': {
+    text: 'Confirm the project belongs to the VPC Service Controls perimeter before creating the agent or gateways, because an Agent Runtime agent deployed earlier keeps public internet access. On Agent Gateway, configure VPC connectivity in ALL_TRAFFIC egress mode for perimeter enforcement, and plan around the 100 max_instances cap when VPC-SC or PSC-I is active.',
+    sources: ['vpcsc-runtime-before-deploy', 'gwn-vpcsc-needs-vpc', 'gwn-vpcsc-all-traffic', 'rt-max-instances-vpcsc', 'rag-search-vpcsc'],
+  },
+  'armor.egress-tenant-sa': {
+    text: 'Grant egress screening roles to the Google-managed tenant project service account returned by agent-gateways describe, not your gateway project number. If domain-restricted sharing (constraints/iam.allowedPolicyMemberDomains) is active, granting roles to that tenant service account fails with FAILED_PRECONDITION.',
+    sources: ['arm-role-egress-tenant', 'az-ma-domain-sharing'],
+  },
+  'v3.dual-region-repeat': {
+    text: 'Dual-region mode active: repeat this regional step in both primary ${PRIMARY_REGION} and standby ${SECONDARY_REGION}.',
+    sources: ['ha-rt-multiregion-endpoints', 'c-rt-no-dr-docs'],
+  },
+  'armor.multiregion-template': {
+    text: 'Create one Model Armor template once in the us or eu multi-region (detached from gateways, regional residency, and CMEK or EKM; global endpoint is unsupported and docs state no published SLA).',
+    sources: ['ha-ma-multiregions', 'arm-no-global-ops', 'ha-vertex-sla-covered'],
+  },
+  'v2.direct-armor-multiregion': {
+    text: 'Use one shared us or eu multi-region Model Armor template across deployments when detached from single-region residency and CMEK or EKM (global endpoint is unsupported; docs state no published SLA).',
+    sources: ['ha-ma-multiregions', 'arm-no-global-ops', 'ha-vertex-sla-covered'],
+  },
+  'auth-provider.multiregion': {
+    text: 'Create this Auth Manager provider once in the us or eu multi-region (unsupported in global; docs state no published SLA). Agent Identity us and eu multi-regions are marked Generally Available (GA), while the Agent Identity auth manager is Preview.',
+    sources: ['id-multiregion-ga', 'am-no-global', 'am-status-preview'],
+  },
+  'v3.kms-once': {
+    text: 'Create the Cloud KMS key once in global (for global Secret Manager) or in the us or eu multi-region matching the exact location of your encrypted resources.',
+    sources: ['kms-exact-same-location', 'kms-sla'],
+  },
+  'v3.kms-global-secret-cmek-only': {
+    text: 'Automatic-replication Secret Manager needs a Customer-Managed Encryption Key (CMEK) in the global Cloud KMS multi-region rather than a regional keyring.',
+    sources: ['kms-secret-cmek-global', 'kms-exact-same-location', 'kms-sla'],
+  },
+  'v3.kms-global-secret-cmek-split': {
+    text: 'Global Secret Manager automatic replication needs a separate Customer-Managed Encryption Key (CMEK) in the global Cloud KMS location. Regional Cloud KMS keys encrypt regional resources matching each location.',
+    sources: ['kms-secret-cmek-global', 'kms-exact-same-location'],
+  },
+  'v2.secret-manager-global-once': {
+    text: 'Global Secret Manager replicates secret versions automatically worldwide with a 99.95% SLA, so configure once with no standby copy needed.',
+    sources: ['kms-secret-replication', 'ha-secret-sla'],
+  },
+  'v2.secret-manager-global-cmek': {
+    text: 'Automatic-replication Secret Manager needs a Cloud KMS Customer-Managed Encryption Key (CMEK) located in global (Cloud EKM does not support global).',
+    sources: ['kms-secret-cmek-global', 'kms-secret-cmek'],
+  },
+  'v3.memory-multiregion-once': {
+    text: 'Sessions and Memory Bank support shared us or eu multi-region endpoints when detached from Runtime CMEK and single-region residency (docs state no published SLA or automatic cross-region failover).',
+    sources: ['mem-multiregion-pair', 'ha-rt-multiregion-endpoints', 'c-rt-no-dr-docs'],
+  },
+  'v3.sandbox-multiregion-once': {
+    text: 'Code Execution sandboxes without VPC Service Controls network attachments, CMEK, or single-region residency support shared us or eu multi-region endpoints once (docs state no published SLA or cross-region state migration).',
+    sources: ['ha-rt-multiregion-endpoints', 'c-rt-no-dr-docs'],
+  },
+  'v3.rag-vertex-search-once': {
+    text: 'Agent Search deploys once in global, us, or eu with a 99.9% API SLA; single-region standby indexes do not exist.',
+    sources: ['rag-search-locations', 'rag-search-sla'],
+  },
+  'v3.rag-byo-dual': {
+    text: 'For AlloyDB across two regions, create a secondary cluster in standby ${SECONDARY_REGION} (manual promotion is GA; automatic cross-region failover is Preview).',
+    sources: ['alloydb-cross-region-secondary', 'ha-alloydb-sla'],
+  },
+  'v2.apigee-multiregion': {
+    text: 'Deploy Apigee environments across 2 or more regions behind an external load balancer (XLB) that health-checks each region. Enterprise, Plus, or Pay-as-you-go tiers reach >=99.99% SLA only with a dual-region, multi-regional, or global Cloud KMS key. Regional keys, Cloud External Key Manager (EKM), and default encryption stay at >=99.9% SLA (Standard is >=99%).',
+    sources: ['apigee-xlb-auto-failover', 'ha-apigee-sla', 'kms-exact-same-location'],
+  },
+  'v2.genai-online-regional': {
+    text: 'Online Monitors are regional resources (onlineEvaluators/YOUR_MONITOR_ID) with no published SLA, so create separate monitors in both ${PRIMARY_REGION} and ${SECONDARY_REGION}.',
+    sources: ['eval-online-regional-resource', 'ha-vertex-sla-covered'],
+  },
+  'register.scope-guidance': {
+    text: 'Google remote Model Context Protocol (MCP) servers auto-register only in global (--location=global once; apply Identity-Aware Proxy policies with --region=global), while multi-region queries do not aggregate single-region custom entries.',
+    sources: ['reg-google-mcp-global-only', 'reg-iap-same-location', 'reg-no-cross-scope-aggregation'],
+  },
+  'telemetry.regional-logs': {
+    text: 'Global and multi-region Cloud Logging buckets add no cross-region resiliency, so create zonal-redundant regional log buckets in both ${PRIMARY_REGION} and ${SECONDARY_REGION} for data residency or CMEK.',
+    sources: ['log-global-no-resiliency'],
+  },
+  'v3.multiregion-failover-scopes': {
+    text: 'Scope checklist across ${PRIMARY_REGION} and ${SECONDARY_REGION}: shared services (${SHARED_SCOPES}) deploy once globally or in multi-region; regional services (${REGIONAL_SCOPES}) repeat in both regions.',
+    sources: ['kms-exact-same-location', 'ha-ma-multiregions', 'reg-no-cross-scope-aggregation'],
+  },
+  'v3.multiregion-failover-runtime': {
+    text: 'Customer dual-region failover pattern (not native in Agent Runtime docs): repeat regional steps (armor-template, gateway-out, gateway-in, auth-provider, deploy) in both primary (${PRIMARY_REGION}) and standby (${SECONDARY_REGION}), bind your global IAM access policy across both regional egress gateways, and front both runtimes with a Global External Application Load Balancer (at least 99.99% SLA) and multi-region Cloud Run Backend for Frontend (BFF) facade.',
+    sources: ['c-rt-no-dr-docs', 'uap-cmd-bind', 'ha-alb-serverless-neg', 'ha-lb-sla'],
+  },
+  'v3.multiregion-failover-runtime-apigee': {
+    text: 'Customer dual-region failover pattern (not native in Agent Runtime docs): repeat regional steps (armor-template, gateway-out, gateway-in, auth-provider, deploy) in both primary (${PRIMARY_REGION}) and standby (${SECONDARY_REGION}), bind your global IAM access policy across both regional egress gateways, and front both runtimes with Apigee provisioned across 2+ regions (${APIGEE_SLA}) or Global External Application Load Balancer (at least 99.99% SLA) plus multi-region Cloud Run Backend for Frontend (BFF) facade.',
+    sources: ['c-rt-no-dr-docs', 'uap-cmd-bind', 'ha-alb-serverless-neg', 'ha-lb-sla', 'ha-apigee-sla'],
+  },
+  'v3.multiregion-failover-runtime-health': {
+    text: 'Serverless Network Endpoint Groups (NEGs) do not support classic HTTP health checks. Deploy two regional Cloud Run facade services (${PRIMARY_REGION} and ${SECONDARY_REGION}) with independent minimum instances configured per region. Enable Cloud Run service health and Application Load Balancer (ALB) outlier detection for automated cross-region failover. Blueprint convention (not in Google Cloud docs): Cloud Run service health tracks container readiness probes, not downstream Agent Runtime health automatically. Propagate downstream Agent Runtime failures via facade readiness probes or HTTP 5xx responses so outlier detection shifts traffic.',
+    sources: [
+      'ha-run-multiregion-purpose',
+      'ha-run-failover-health',
+      'ha-run-service-health-min',
+      'ha-run-multiregion-scaling',
+      'ha-alb-serverless-outlier',
+      'c-facade-downstream-health',
+    ],
+  },
+  'v3.multiregion-failover-cloudrun': {
+    text: 'Confirm dual-region Cloud Run deployment across primary (${PRIMARY_REGION}) and standby (${SECONDARY_REGION}) behind a Global External Application Load Balancer (at least 99.99% SLA) and serverless Network Endpoint Groups (NEGs) for automated cross-region failover health.',
+    sources: ['ha-run-multiregion-purpose', 'ha-run-failover-health', 'ha-alb-serverless-neg', 'ha-lb-sla'],
+  },
+  'v3.multiregion-failover-cloudrun-health': {
+    text: 'Serverless Network Endpoint Groups (NEGs) do not support classic HTTP health checks. Configure independent minimum instances in both ${PRIMARY_REGION} and ${SECONDARY_REGION} so Cloud Run service health and Application Load Balancer (ALB) outlier detection can trigger failover.',
+    sources: ['ha-run-failover-health', 'ha-run-service-health-min', 'ha-run-multiregion-scaling', 'ha-alb-serverless-outlier'],
+  },
+  'v3.multiregion-failover-cloudrun-apigee': {
+    text: 'Confirm dual-region Cloud Run deployment across primary (${PRIMARY_REGION}) and standby (${SECONDARY_REGION}) behind Global External Application Load Balancer serverless Network Endpoint Groups (NEGs) and Apigee provisioned across 2+ regions (${APIGEE_SLA}).',
+    sources: ['ha-run-multiregion-purpose', 'ha-run-failover-health', 'ha-alb-serverless-neg', 'ha-lb-sla', 'ha-apigee-sla'],
+  },
+  'v3.multiregion-failover-gke': {
+    text: 'Confirm dual-region GKE deployment across primary (${PRIMARY_REGION}) and standby (${SECONDARY_REGION}) regional clusters routed through GKE Multi-cluster Gateway with global load balancing (at least 99.99% SLA).',
+    sources: ['ha-gke-mc-gateway', 'ha-lb-sla'],
+  },
+  'v3.multiregion-failover-gke-apigee': {
+    text: 'Confirm dual-region GKE deployment across primary (${PRIMARY_REGION}) and standby (${SECONDARY_REGION}) regional clusters routed through GKE Multi-cluster Gateway (at least 99.99% SLA) and Apigee provisioned across 2+ regions (${APIGEE_SLA}).',
+    sources: ['ha-gke-mc-gateway', 'ha-lb-sla', 'ha-apigee-sla'],
+  },
+  'v3.multiregion-failover-other': {
+    text: 'Confirm dual-region deployment across primary (${PRIMARY_REGION}) and standby (${SECONDARY_REGION}) behind global load balancing (at least 99.99% SLA) for active-active or warm-standby failover.',
+    sources: ['ha-lb-sla'],
+  },
+  'v3.multiregion-failover-other-apigee': {
+    text: 'Confirm dual-region deployment across primary (${PRIMARY_REGION}) and standby (${SECONDARY_REGION}) behind Apigee provisioned across 2+ regions (${APIGEE_SLA}) and global load balancing.',
+    sources: ['ha-apigee-sla', 'ha-lb-sla'],
+  },
+  'v3.multiregion-failover-spanner-mr': {
+    text: 'Persist durable cross-region agent state in Cloud Spanner Multi-Region (${SPANNER_CONFIGS}, >=99.999% SLA) or Firestore Multi-Region (${FIRESTORE_CONFIG}, >=99.999% SLA). Failover to standby ${SECONDARY_REGION} then preserves session continuity.${RESIDENCY_NOTE}',
+    sources: ['ha-spanner-sla', 'ha-firestore-sla'],
+  },
+  'v3.multiregion-failover-spanner-regional': {
+    text: 'Persist durable state in regional Cloud Spanner (>=99.99% regional SLA, excluding Stockholm >=99.95%) or regional Firestore (>=99.99% regional SLA) with standby replication.',
+    sources: ['ha-spanner-sla', 'ha-firestore-sla'],
+  },
+  'grant-data.obo': {
+    text: 'User On-Behalf-Of (OBO) model active: avoid broad agent-identity data grants that let callers share one privilege pool. Propagate 3-legged OAuth or user Workforce credentials through Auth Manager so downstream data sources authorize the signed-in caller.',
+    sources: ['id-three-identities', 'am-3lo-when', 'id-consented-token', 'c-authz-obo-acl'],
+  },
+  'grant-data.obo-host': {
+    text: 'User On-Behalf-Of (OBO) model active on {host}: Auth Manager 3-legged OAuth does not run on {host}, so avoid broad workload service-account data grants. Exchange or forward signed-in caller OAuth/OIDC tokens in application code or your identity broker.',
+    sources: ['id-three-identities', 'c-authz-obo-acl'],
+  },
+  'v3.rag-obo-search': {
+    text: 'Agent Search data-source Access Control Lists (Preview) authorize Google Identity or Workforce Identity Federation user tokens passed to Search. Blueprint convention (not automatic via Auth Manager): configure your agent or Search integration to forward the signed-in caller token.',
+    sources: ['rag-search-acl', 'c-authz-obo-acl'],
+  },
+  'v3.rag-obo-vector-gap': {
+    text: 'User On-Behalf-Of (OBO) boundary: Retrieval-Augmented Generation (RAG) Engine, AlloyDB, Cloud SQL, Cloud Spanner, and external vector stores do not enforce Agent Search document ACLs automatically. Propagate caller identity claims and apply database Row-Level Security (RLS) or metadata filters in application code.',
+    sources: ['rag-search-acl', 'c-authz-obo-acl'],
+  },
+  'deploy.hitl-gate': {
+    text: 'Blueprint convention (not in GCP docs): wrap irreversible tool calls (writes, deletions, payments, external sends) in explicit code confirmation such as ADK FunctionTool require_confirmation / ToolConfirmation or LangGraph interrupt() so execution pauses for human approval before running.',
+    sources: ['id-three-identities', 'c-authz-hitl-code', 'c-hitl-write'],
+  },
+  'governance-policy.hitl': {
+    text: 'Semantic Governance rules are evaluated by an LLM and complement rather than replace Human-in-the-Loop (HITL) approval (blueprint convention). Keep deterministic require_confirmation / ToolConfirmation or interrupt checks around irreversible write tools.',
+    sources: ['gov-can-be-wrong', 'c-hitl-write', 'c-authz-hitl-code'],
   },
 });
 
@@ -1833,7 +2633,7 @@ export const PLACEHOLDERS = Object.freeze({
   // Values only the reader has. Several names for one thing share a placeholder.
   PROJECT_NUMBER: u('PROJECT_NUMBER'),
   AGENT_RUNTIME_PROJECT_NUMBER: u('PROJECT_NUMBER'),
-  GATEWAY_PROJECT_NUMBER: u('PROJECT_NUMBER'),
+  TENANT_PROJECT_NUMBER: u('TENANT_PROJECT_NUMBER'),
   AGENT_GATEWAY_PROJECT_NUMBER: u('PROJECT_NUMBER'),
   NETWORK_ATTACHMENT_PROJECT_NUMBER: u('PROJECT_NUMBER'),
   ORGANIZATION_ID: u('ORGANIZATION_ID'),
@@ -2012,7 +2812,6 @@ function rolesSpecs(plan) {
   if (has(plan, 'registry')) specs.push(note('roles.registry'));
   if (has(plan, 'auth')) specs.push(note('roles.auth'));
   if (has(plan, 'armor') && plan.armorOn.in) specs.push(cmd('roles.armor-in'));
-  if (has(plan, 'armor') && plan.armorOn.out) specs.push(cmd('roles.armor-out'));
   if (has(plan, 'governance')) specs.push(cmd('roles.governance'));
   return specs;
 }
@@ -2028,19 +2827,50 @@ function gatewayOutSpecs(plan) {
 /** @param {Plan} plan @returns {Spec[]} */
 function armorAttachSpecs(plan) {
   /** @type {Spec[]} */
-  const specs = [cmd('armor-attach.ext'), cmd('armor-attach.ext-import')];
+  const specs = [];
+  if (plan.armorOn.out) {
+    specs.push(cmd('armor-attach.describe-sa'), cmd('armor-attach.roles-out'), note('armor.egress-tenant-sa'));
+  }
+  specs.push(cmd('armor-attach.ext'), cmd('armor-attach.ext-import'));
   if (plan.armorOn.out) specs.push(cmd('armor-attach.policy-out'), cmd('armor-attach.policy-import'));
   if (plan.armorOn.in) {
     // The page uses one policy name for both doors. A second name lets both exist.
     const local = { ...INGRESS, 'my-ma-content-authz-policy': k(() => 'my-ma-content-authz-policy-ingress') };
     specs.push({ use: ['armor-attach.policy-in'], local }, { use: ['armor-attach.policy-import'], local });
   }
+  const { modelMode } = plan.inputs;
+  if (modelMode === 'gemini-payg' || modelMode === 'gemini-pt' || modelMode === 'gemini-global') {
+    specs.push(note('armor.floor-settings'), cmd('armor-attach.floor-settings'));
+  }
   return specs;
 }
 
+/** Regions where Agent Identity and auth providers list Regional endpoint support = Yes. */
+const AGENT_ID_REGIONAL_ENDPOINT_REGIONS = new Set([
+  'us-central1',
+  'us-east1',
+  'us-east4',
+  'us-east7',
+  'us-west1',
+  'us-west8',
+]);
+
 /** @param {Plan} plan @returns {Spec[]} */
 function authProviderSpecs(plan) {
-  return plan.inputs.creds === 'user' ? [cmd('auth.3lo')] : [cmd('auth.api-key'), cmd('auth.2lo')];
+  /** @type {Spec[]} */
+  const specs = plan.inputs.creds === 'user' ? [cmd('auth.3lo')] : [cmd('auth.api-key'), cmd('auth.2lo')];
+  if (plan.multiRegionActive && !isPerRegion('auth-provider', plan)) {
+    specs.push(note('auth-provider.multiregion'));
+  }
+  const usesMultiRegionAuth = plan.multiRegionActive && !isPerRegion('auth-provider', plan);
+  const needsEndpointNote = usesMultiRegionAuth
+    ? false
+    : isPerRegion('auth-provider', plan)
+      ? !AGENT_ID_REGIONAL_ENDPOINT_REGIONS.has(plan.inputs.region) ||
+        !AGENT_ID_REGIONAL_ENDPOINT_REGIONS.has(secondaryRegion(plan))
+      : !AGENT_ID_REGIONAL_ENDPOINT_REGIONS.has(plan.inputs.region);
+  if (needsEndpointNote) specs.push(note('auth-provider.regional-endpoints'));
+  return specs;
 }
 
 /** @param {Plan} plan @returns {Spec[]} */
@@ -2071,9 +2901,10 @@ function agentRolesSpecs(plan) {
 /** @param {Plan} plan @returns {Spec[]} */
 function telemetrySpecs(plan) {
   const { framework } = plan.inputs;
-  if (framework === 'langchain') return [cmd('telemetry.langchain')];
-  if (framework === 'langgraph') return [note('telemetry.langgraph')];
-  return [note('telemetry.custom')];
+  /** @type {Spec[]} */
+  const specs = framework === 'langchain' ? [cmd('telemetry.langchain')] : [note(framework === 'langgraph' ? 'telemetry.langgraph' : 'telemetry.custom')];
+  if (isPerRegion('telemetry', plan)) specs.push({ note: 'telemetry.regional-logs', local: dualRegionLocal(plan) });
+  return specs;
 }
 
 /**
@@ -2089,6 +2920,20 @@ const DOOR_NAMES = Object.freeze({
     (n) => `"projects/${n.project}/locations/${n.region}/agentGateways/${ingressName(n)}"`,
   ),
 });
+
+/** @param {Plan} plan @returns {Readonly<Record<string, Sub>>} */
+const dualRegionLocal = (plan) => ({
+  PRIMARY_REGION: k((n) => n.region),
+  SECONDARY_REGION: k(() => secondaryRegion(plan)),
+});
+
+/**
+ * @param {Plan} plan
+ * @param {Spec[]} specs
+ * @returns {Spec[]}
+ */
+const withDualRegionSpecs = (plan, specs) =>
+  plan.multiRegionActive ? [...specs, { note: 'v3.dual-region-repeat', local: dualRegionLocal(plan) }] : specs;
 
 /** @param {Plan} plan @returns {Spec[]} */
 function deploySpecs(plan) {
@@ -2117,19 +2962,26 @@ function deploySpecs(plan) {
   /** @type {Spec[]} */
   const specs = [{ use, local: DOOR_NAMES, sources: out && into ? ['gw-cmd-deploy-egress'] : [] }];
   if (framework === 'custom') specs.push(note('deploy.custom'));
-  return specs;
+  if (nativeGeminiBehindArmor(plan)) specs.push(note('armor.direct-gemini-failclosed'));
+  if (plan.inputs.authzModel === 'hitl-policy') specs.push(note('deploy.hitl-gate'));
+  return isPerRegion('deploy', plan) ? withDualRegionSpecs(plan, specs) : specs;
 }
 
 /** @param {Plan} plan @returns {Spec[]} */
 function registerSpecs(plan) {
-  const { mcpServers, otherAgents, apis, modelMode } = plan.inputs;
+  const { mcpServers, otherAgents, apis, modelMode, ragMode } = plan.inputs;
   const outsideModel = modelMode === 'external-llm';
+  const outsideVector = ragMode === 'byo-vector-external';
   /** @type {Spec[]} */
   const specs = [];
   if (mcpServers > 0) {
     specs.push({
       use: ['register.mcp'],
       local: numbered('TOOL_SERVER_1', { SERVER_NAME: 'NAME', DISPLAY_NAME: 'DISPLAY_NAME', SERVER_URL: 'URL', PROTOCOL: 'PROTOCOL' }),
+      lead: {
+        text: '# Note: Google Cloud remote MCP servers reside in the global Agent Registry location.',
+        sources: ['reg-google-mcp-global'],
+      },
       trailer: repeat(mcpServers, 'tool server', 'tool servers'),
     });
   }
@@ -2154,6 +3006,16 @@ function registerSpecs(plan) {
       trailer: '# This entry is for the outside AI model.',
     });
   }
+  if (outsideVector) {
+    specs.push({
+      use: ['register.endpoint'],
+      local: numbered('EXT_VECTOR_DB', { ENDPOINT_NAME: 'NAME', DISPLAY_NAME: 'DISPLAY_NAME', ENDPOINT_URL: 'URL', PROTOCOL: 'PROTOCOL' }),
+      trailer: '# This entry is for the external vector database.',
+    });
+  }
+  if (plan.apigeeInPath && plan.destinationCount > 0) specs.push(note('register.apigee-mcp-sync'));
+  if (plan.multiRegionActive && plan.destinationCount > 0) specs.push(note('register.scope-guidance'));
+  if (isPerRegion('register', plan)) specs.push({ note: 'v3.dual-region-repeat', local: dualRegionLocal(plan) });
   return specs;
 }
 
@@ -2175,21 +3037,60 @@ function accessPolicySpecs(plan) {
   const listed = has(plan, 'registry') && plan.destinationCount > 0;
   /** @type {Spec[]} */
   const specs = [note('access.constraint')];
-  const rules = ['access.rules-open'];
-  if (listed) rules.push('access.rules-listed');
-  rules.push('access.rules-close');
-  // The page's example names the region us-central1; the plan's region goes there.
-  specs.push({ use: rules, local: { 'us-central1': k(region) } });
+  if (plan.multiRegionActive) {
+    const sec = secondaryRegion(plan);
+    const rules = ['access.rules-open-mr'];
+    if (listed) rules.push('access.rules-listed-mr');
+    rules.push('access.rules-close');
+    specs.push({
+      use: rules,
+      local: {
+        'us-central1': k(region),
+        SECONDARY_REGION: k(() => sec),
+        STANDBY_AGENT_ENGINE_ID: u('STANDBY_AGENT_ENGINE_ID'),
+      },
+    });
+  } else {
+    const rules = ['access.rules-open'];
+    if (listed) rules.push('access.rules-listed');
+    rules.push('access.rules-close');
+    // The page's example names the region us-central1; the plan's region goes there.
+    specs.push({ use: rules, local: { 'us-central1': k(region) } });
+  }
   if (listed) specs.push(note('access.global-mcp'));
   if (!listed && plan.destinationCount > 0) specs.push(note('access.unlisted'));
+  if (plan.inputs.ragMode === 'vertex-ai-search') {
+    specs.push(note(plan.inputs.vpcsc ? 'access.vertex-search-vpcsc' : 'access.vertex-search'));
+  }
+  if (plan.inputs.googleData) specs.push(note('access.google-apis'));
+  if (plan.apigeeInPath && plan.inputs.mcpServers + plan.inputs.apis + plan.inputs.otherAgents > 0) {
+    specs.push(note('access.apigee-proxy-only'));
+  }
+  if (plan.apigeeExtProc) specs.push(note('access.apigee-extproc-scope'));
   specs.push(cmd('access.create'), cmd('access.bind'));
+  if (plan.multiRegionActive) {
+    const sec = secondaryRegion(plan);
+    specs.push({
+      use: ['access.bind'],
+      local: {
+        LOCATION: k(() => sec),
+        BINDING_NAME: k((n) => `${n.agent}-access-rules-binding-standby`),
+        TARGET_RESOURCE: k((n) => `//networkservices.googleapis.com/projects/${n.project}/locations/${sec}/agentGateways/${n.agent}-egress`),
+      },
+    });
+    specs.push({ note: 'access.dual-region', local: dualRegionLocal(plan) });
+  }
   return specs;
 }
 
 /** @param {Plan} plan @returns {Spec[]} */
 function publishSpecs(plan) {
   const { framework, host } = plan.inputs;
-  if (framework === 'adk' && host === 'runtime') return [cmd('publish.register'), note('publish.share')];
+  if (framework === 'adk' && host === 'runtime') {
+    const specs = [cmd('publish.register'), note('publish.share')];
+    if (plan.multiRegionActive) specs.push({ note: 'publish.dual-region', local: dualRegionLocal(plan) });
+    return specs;
+  }
   return [note('publish.a2a')];
 }
 
@@ -2218,41 +3119,95 @@ function v2Specs(id, plan) {
       if (plan.multiRegionActive) {
         specs.push({
           use: ['cloudrun.multiregion'],
-          local: { REGIONS: k((n) => `${n.region},${plan.secondaryRegion ?? 'us-east1'}`) },
+          local: { REGIONS: k((n) => `${n.region},${secondaryRegion(plan)}`) },
         });
       }
-      if (has(plan, 'gatewayOut')) specs.push(cmd('deploy.cloudrun'));
-      else {
+      if (has(plan, 'gatewayOut') && has(plan, 'identity')) {
+        specs.push(cmd('deploy.cloudrun'));
+      } else {
         if (has(plan, 'identity')) specs.push(note('deploy.cloudrun-identity'));
         if (has(plan, 'registry')) specs.push(note('deploy.cloudrun-registry'));
+        if (!plan.multiRegionActive) specs.push(note('host.cloudrun'));
       }
-      if (!plan.multiRegionActive && !has(plan, 'gatewayOut')) specs.push(note('host.cloudrun'));
+      if (nativeGeminiBehindArmor(plan)) specs.push(note('armor.direct-gemini-failclosed'));
+      if (plan.inputs.authzModel === 'hitl-policy') specs.push(note('deploy.hitl-gate'));
       return specs;
     }
-    case 'alb-armor-ingress':
+    case 'alb-armor-ingress': {
       if (plan.inputs.host === 'gke') return [note('v2.alb-armor-ingress-gke')];
+      const gwOpt = pillarOpt(plan, 'gateway');
+      if (plan.inputs.host === 'other' || gwOpt === 'gw-apigee-standalone') {
+        return [note('v2.alb-armor-ingress-proxy')];
+      }
       return plan.multiRegionActive
         ? [note('v2.alb-armor-ingress'), note('v2.alb-failover')]
         : [note('v2.alb-armor-ingress')];
+    }
     case 'swp-egress':
       return [note('v2.swp-egress')];
-    case 'gke-ha-ingress':
-      return plan.multiRegionActive ? [note('v2.gke-ha-ingress'), note('v2.gke-mc-gateway')] : [note('v2.gke-ha-ingress')];
-    case 'apigee-gateway':
-      return [note(plan.apigeeExtProc ? 'v2.apigee-gateway-extproc' : 'v2.apigee-gateway-standalone')];
-    case 'secret-manager':
-      return plan.inputs.host === 'runtime' ? [note('v2.secret-manager'), note('v2.secret-manager-same-project'), cmd('secret.env')] : [note('v2.secret-manager')];
+    case 'gke-ha-ingress': {
+      const specs = plan.multiRegionActive ? [note('v2.gke-ha-ingress'), note('v2.gke-mc-gateway')] : [note('v2.gke-ha-ingress')];
+      return isPerRegion('gke-ha-ingress', plan) ? withDualRegionSpecs(plan, specs) : specs;
+    }
+    case 'apigee-gateway': {
+      if (plan.apigeeExtProc) {
+        const extSpecs = [note('v2.apigee-gateway-extproc')];
+        return isPerRegion('apigee-gateway', plan) ? withDualRegionSpecs(plan, extSpecs) : extSpecs;
+      }
+      /** @type {Spec[]} */
+      const specs = [];
+      if (plan.apigeeEdgeAtIngress) specs.push(note('v2.apigee-gateway-standalone'));
+      if (plan.apigeeInPath) {
+        specs.push(note('v2.apigee-mcp-proxy'), note('v2.apigee-backend-auth'));
+        if (plan.inputs.authzModel === 'user-obo') specs.push(note('v2.apigee-obo-passthrough'));
+      }
+      if (!specs.length) specs.push(note('v2.apigee-gateway-standalone'));
+      if (isPerRegion('apigee-gateway', plan)) {
+        specs.push(note('v2.apigee-multiregion'));
+        return withDualRegionSpecs(plan, specs);
+      }
+      return specs;
+    }
+    case 'secret-manager': {
+      const specs =
+        plan.inputs.host === 'runtime'
+          ? [note('v2.secret-manager'), note('v2.secret-manager-same-project'), cmd('secret.env')]
+          : [note('v2.secret-manager')];
+      if (plan.inputs.encryption === 'cmek' && pillarOpt(plan, 'secrets') === 'sec-secret-manager-global') {
+        specs.push(note('v2.secret-manager-global-cmek'));
+      }
+      if (isPerRegion('secret-manager', plan)) return withDualRegionSpecs(plan, specs);
+      if (plan.multiRegionActive && pillarOpt(plan, 'secrets') === 'sec-secret-manager-global') {
+        specs.push(note('v2.secret-manager-global-once'));
+      }
+      return specs;
+    }
     case 'direct-armor': {
       /** @type {Spec[]} */
       const specs = [];
       if (!has(plan, 'armor')) specs.push(cmd('armor.endpoint'), cmd('armor.template'));
       specs.push(cmd('direct-armor.prompt'), cmd('direct-armor.response'), note('v2.direct-armor-note'));
+      if (plan.multiRegionActive && plan.scopes?.['model-armor']?.kind === 'multi-region') {
+        specs.push(note('v2.direct-armor-multiregion'));
+      }
+      return isPerRegion('direct-armor', plan) ? withDualRegionSpecs(plan, specs) : specs;
+    }
+    case 'otlp-telemetry': {
+      const specs = [cmd('otlp.endpoint'), note('v2.otlp-telemetry')];
+      if (isPerRegion('otlp-telemetry', plan)) specs.push({ note: 'telemetry.regional-logs', local: dualRegionLocal(plan) });
       return specs;
     }
-    case 'otlp-telemetry':
-      return [cmd('otlp.endpoint'), note('v2.otlp-telemetry')];
-    case 'genai-eval':
-      return [note('v2.genai-eval-prereq'), cmd('eval.run'), cmd('eval.score'), note('v2.genai-eval')];
+    case 'genai-eval': {
+      if (plan.inputs.evalMode !== 'online-offline') {
+        return [note('v2.genai-eval-prereq'), cmd('eval.run'), cmd('eval.score'), note('v2.genai-eval')];
+      }
+      const specs = [note('v2.genai-eval-prereq'), cmd('eval.run'), cmd('eval.score'), note('v2.genai-eval'), note('v2.genai-online-monitor')];
+      if (isPerRegion('genai-eval', plan)) {
+        specs.push({ note: 'v2.genai-online-regional', local: dualRegionLocal(plan) });
+        return withDualRegionSpecs(plan, specs);
+      }
+      return specs;
+    }
     case 'wif-external':
       return [note('v2.wif-external')];
     default:
@@ -2260,29 +3215,117 @@ function v2Specs(id, plan) {
   }
 }
 
+/** Nearest same-geography Vertex AI Gemini fallback for planner regions that lack on-demand Gemini serving. */
+const GEMINI_JUDGE_FALLBACK = /** @type {const} */ ({
+  'asia-southeast2': 'asia-southeast1',
+  'australia-southeast2': 'australia-southeast1',
+  'northamerica-northeast2': 'northamerica-northeast1',
+});
+
+/** @param {Plan} plan */
+function spannerDrLocal(plan) {
+  const spannerScope = plan.scopes?.['spanner-dr'];
+  const residencyNote = spannerScope?.residencyNote ? ` ${spannerScope.residencyNote}` : '';
+  return {
+    ...dualRegionLocal(plan),
+    FIRESTORE_CONFIG: k(() => spannerScope?.firestoreConfig ?? ''),
+    SPANNER_CONFIGS: k(() => spannerScope?.spannerConfigs ?? ''),
+    RESIDENCY_NOTE: k(() => residencyNote),
+  };
+}
+
+/** @param {Plan} plan @returns {Spec[]} */
+function memoryExternalSpecs(plan) {
+  const spannerScope = plan.scopes?.['spanner-dr'];
+  const mr =
+    spannerScope?.kind === 'multi-region' && Boolean(spannerScope.firestoreConfig && spannerScope.spannerConfigs);
+  const specs = [
+    {
+      note: mr ? 'v3.memory-external-dr-mr' : 'v3.memory-external-dr-regional',
+      local: spannerDrLocal(plan),
+      sources: spannerScope?.sources ?? [],
+    },
+  ];
+  return isPerRegion('memory-sessions', plan) ? withDualRegionSpecs(plan, specs) : specs;
+}
+
+/** @param {Plan} plan */
+function evalJudgeLocal(plan) {
+  const r = plan.inputs.region;
+  const fallback = /** @type {Record<string, string>} */ (GEMINI_JUDGE_FALLBACK)[r];
+  let judgeLocation = r;
+  let judgeReason = `point RAGAS or DeepEval at a regional Vertex AI Gemini judge so prompts stay in ${r}.`;
+  if (plan.inputs.modelMode === 'gemini-global') {
+    judgeLocation = 'global';
+    judgeReason = 'route the judge to the global Vertex AI endpoint matching your Global model setting (no single-region residency guarantee).';
+  } else if (fallback) {
+    if (plan.inputs.dataResidency) {
+      judgeLocation = fallback;
+      judgeReason = `primary region ${r} does not host Gemini 2.5 Flash or text-embedding-005; routing judge to nearest supported region ${fallback} (crosses single-region boundary).`;
+    } else {
+      judgeLocation = 'global';
+      judgeReason = `primary region ${r} does not host Gemini 2.5 Flash or text-embedding-005; using global endpoint (data residency is off).`;
+    }
+  } else if (plan.scopes?.['model-endpoint']?.kind === 'multi-region') {
+    judgeLocation = plan.multiRegionJurisdiction === 'eu' ? 'eu' : 'us';
+    judgeReason = `uses the ${judgeLocation} multi-region endpoint (data residency off; VPC-SC off).`;
+  }
+  return {
+    JUDGE_LOCATION: k(() => `"${judgeLocation}"`),
+    JUDGE_REASON: k(() => judgeReason),
+  };
+}
+
 /**
- * Specs for the 7 v3 enterprise workbench steps (work across all hosts).
+ * Specs for the 11 v3/v3.6 enterprise workbench steps (work across all hosts).
  * @param {StepId} id
  * @param {Plan} plan
  * @returns {Spec[]}
  */
 function v3Specs(id, plan) {
   switch (id) {
-    case 'kms-ekm-key':
-      return [note(plan.inputs.encryption === 'ekm' ? 'v3.kms-ekm' : 'v3.kms-cmek')];
+    case 'vpcsc-perimeter':
+      return [note('v3.vpcsc-perimeter')];
+    case 'kms-ekm-key': {
+      const specs = [note(plan.inputs.encryption === 'ekm' ? 'v3.kms-ekm' : 'v3.kms-cmek')];
+      const globalSecCmek =
+        plan.inputs.encryption === 'cmek' &&
+        pillarActive(plan, 'secrets') &&
+        pillarOpt(plan, 'secrets') === 'sec-secret-manager-global';
+      if (globalSecCmek) {
+        specs.push(
+          note(plan.scopes?.['kms-ekm']?.kind === 'global' ? 'v3.kms-global-secret-cmek-only' : 'v3.kms-global-secret-cmek-split'),
+        );
+      }
+      if (isPerRegion('kms-ekm-key', plan)) return withDualRegionSpecs(plan, specs);
+      if (plan.multiRegionActive && !(globalSecCmek && plan.scopes?.['kms-ekm']?.kind === 'global')) {
+        specs.push(note('v3.kms-once'));
+      }
+      return specs;
+    }
     case 'hashicorp-vault':
       return [note('v3.hashicorp-vault')];
     case 'byo-idp-federation':
       return [note('v3.byo-idp')];
     case 'provisioned-throughput':
-      return [note(plan.inputs.modelMode === 'model-garden-3p' ? 'v3.pt-garden-3p' : 'v3.pt-gemini')];
+      if (plan.inputs.modelMode === 'model-garden-3p') return [note('v3.pt-garden-3p')];
+      if (isPerRegion('provisioned-throughput', plan)) {
+        return withDualRegionSpecs(plan, [{ note: 'v3.pt-gemini-regional', local: dualRegionLocal(plan) }]);
+      }
+      return plan.multiRegionActive
+        ? [{ note: 'v3.pt-gemini-multiregion-once', local: dualRegionLocal(plan) }]
+        : [note('v3.pt-gemini')];
     case 'memory-sessions': {
       const memOpt = pillarOpt(plan, 'memory');
-      if (memOpt === 'mem-external-spanner') return [note('v3.memory-external-dr')];
-      if (memOpt === 'mem-memory-bank') {
-        return [cmd('ses.create-instance'), cmd('ses.session-service'), cmd('mem.create'), cmd('mem.memory-service')];
-      }
-      return [cmd('ses.create-instance'), cmd('ses.session-service')];
+      if (memOpt === 'mem-external-spanner') return memoryExternalSpecs(plan);
+      /** @type {Spec[]} */
+      const specs =
+        memOpt === 'mem-memory-bank'
+          ? [cmd('ses.create-instance'), cmd('ses.session-service'), cmd('mem.create'), cmd('mem.memory-service')]
+          : [cmd('ses.create-instance'), cmd('ses.session-service')];
+      if (isPerRegion('memory-sessions', plan)) return withDualRegionSpecs(plan, specs);
+      if (plan.multiRegionActive) specs.push(note('v3.memory-multiregion-once'));
+      return specs;
     }
     case 'sandbox-env': {
       /** @type {Spec[]} */
@@ -2299,21 +3342,93 @@ function v3Specs(id, plan) {
         );
       }
       specs.push(note('v3.sandbox-note'));
+      if (isPerRegion('sandbox-env', plan)) return withDualRegionSpecs(plan, specs);
+      if (plan.multiRegionActive) specs.push(note('v3.sandbox-multiregion-once'));
       return specs;
     }
-    case 'rag-grounding':
+    case 'rag-grounding': {
+      const obo = plan.inputs.authzModel === 'user-obo';
       switch (plan.inputs.ragMode) {
-        case 'rag-engine':
-          return [cmd('rag.sdk-connect'), note('v3.rag-engine')];
+        case 'rag-engine': {
+          const specs = obo ? [cmd('rag.sdk-connect'), note('v3.rag-engine'), note('v3.rag-obo-vector-gap')] : [cmd('rag.sdk-connect'), note('v3.rag-engine')];
+          return isPerRegion('rag-grounding', plan) ? withDualRegionSpecs(plan, specs) : specs;
+        }
         case 'google-search':
           return [note('v3.rag-google-search')];
-        case 'byo-vector':
-          return [note('v3.rag-byo-vector')];
-        default:
-          return [note('v3.rag-vertex-search')];
+        case 'byo-vector': {
+          /** @type {Spec[]} */
+          const specs = obo ? [note('v3.rag-byo-vector'), note('v3.rag-obo-vector-gap')] : [note('v3.rag-byo-vector')];
+          if (isPerRegion('rag-grounding', plan)) {
+            specs.push({ note: 'v3.rag-byo-dual', local: dualRegionLocal(plan) });
+            return withDualRegionSpecs(plan, specs);
+          }
+          return specs;
+        }
+        case 'byo-vector-external':
+          return obo ? [note('v3.byo-vector-external'), note('v3.rag-obo-vector-gap')] : [note('v3.byo-vector-external')];
+        default: {
+          const base = note(plan.inputs.vpcsc ? 'v3.rag-vertex-search-vpcsc' : 'v3.rag-vertex-search');
+          /** @type {Spec[]} */
+          const specs = obo ? [base, note('v3.rag-obo-search')] : [base];
+          if (plan.multiRegionActive) specs.push(note('v3.rag-vertex-search-once'));
+          return specs;
+        }
       }
+    }
     case 'byo-siem-export':
       return [note('v3.byo-siem'), cmd('eval.alert')];
+    case 'oss-eval-ci':
+      return [{ use: ['eval.ragas'], local: evalJudgeLocal(plan) }, note('v3.oss-eval')];
+    case 'multiregion-failover': {
+      const apigeeSla = plan.cardFacts?.['apigee-edge']?.slaLabel || '>=99.9% Apigee SLA';
+      const local = { ...dualRegionLocal(plan), APIGEE_SLA: k(() => apigeeSla) };
+      const apigee = hasApigeeAtEdge(plan);
+      const spanner = pillarActive(plan, 'memory') && pillarOpt(plan, 'memory') === 'mem-external-spanner';
+      const spannerScope = plan.scopes?.['spanner-dr'];
+      const spannerMr =
+        spannerScope?.kind === 'multi-region' && Boolean(spannerScope.firestoreConfig && spannerScope.spannerConfigs);
+      const spannerSpec = {
+        note: spannerMr ? 'v3.multiregion-failover-spanner-mr' : 'v3.multiregion-failover-spanner-regional',
+        local: { ...local, ...spannerDrLocal(plan) },
+        sources: spannerScope?.sources ?? [],
+      };
+      const presentSteps = CATALOGUE.filter((e) => e.when(plan) && e.id !== 'multiregion-failover' && e.id !== 'verify');
+      const sharedIds = presentSteps.filter((e) => !isPerRegion(e.id, plan)).map((e) => e.id).join(', ') || 'none';
+      const regionalIds = presentSteps.filter((e) => isPerRegion(e.id, plan)).map((e) => e.id).join(', ') || 'none';
+      const scopeNote = {
+        note: 'v3.multiregion-failover-scopes',
+        local: {
+          ...local,
+          SHARED_SCOPES: k(() => sharedIds),
+          REGIONAL_SCOPES: k(() => regionalIds),
+        },
+      };
+      /** @type {Spec[]} */
+      const specs = [];
+      if (plan.inputs.host === 'runtime') {
+        specs.push(
+          { note: apigee ? 'v3.multiregion-failover-runtime-apigee' : 'v3.multiregion-failover-runtime', local },
+          { note: 'v3.multiregion-failover-runtime-health', local },
+        );
+        if (spanner) specs.push(spannerSpec);
+        specs.push(scopeNote);
+        specs.push({
+          use: ['cloudrun.multiregion'],
+          local: { SERVICE_NAME: u('BFF_FACADE_SERVICE'), REGIONS: k((n) => `${n.region},${secondaryRegion(plan)}`) },
+          lead: {
+            text: '# Optional: deploy a multi-region Cloud Run Backend for Frontend (BFF) facade behind Global External ALB:',
+            sources: ['ha-run-multiregion-cmd'],
+          },
+        });
+        return specs;
+      }
+      const hostTag = plan.inputs.host === 'cloudrun' ? 'cloudrun' : plan.inputs.host === 'gke' ? 'gke' : 'other';
+      specs.push({ note: `v3.multiregion-failover-${hostTag}${apigee ? '-apigee' : ''}`, local });
+      if (plan.inputs.host === 'cloudrun') specs.push({ note: 'v3.multiregion-failover-cloudrun-health', local });
+      if (spanner) specs.push(spannerSpec);
+      specs.push(scopeNote);
+      return specs;
+    }
     default:
       throw new Error(`Unexpected v3 step id: ${id}`);
   }
@@ -2334,20 +3449,29 @@ function runtimeSpecs(id, plan) {
     case 'roles':
       return rolesSpecs(plan);
     case 'network':
-      return [note('network.attachment'), cmd('network.attachment'), cmd('network.template-yaml'), cmd('network.template-import')];
-    case 'armor-template':
-      return [cmd('armor.endpoint'), cmd('armor.template')];
+      return withDualRegionSpecs(plan, [note('network.attachment'), cmd('network.attachment'), cmd('network.template-yaml'), cmd('network.template-import')]);
+    case 'armor-template': {
+      const specs = [cmd('armor.endpoint'), cmd('armor.template')];
+      if (nativeGeminiBehindArmor(plan)) specs.push(note('armor.direct-gemini-failclosed'));
+      if (isPerRegion('armor-template', plan)) return withDualRegionSpecs(plan, specs);
+      if (plan.multiRegionActive && plan.scopes?.['model-armor']?.kind === 'multi-region') {
+        specs.push(note('armor.multiregion-template'));
+      }
+      return specs;
+    }
     case 'gateway-out':
-      return gatewayOutSpecs(plan);
-    case 'gateway-in':
-      return [
+      return isPerRegion('gateway-out', plan) ? withDualRegionSpecs(plan, gatewayOutSpecs(plan)) : gatewayOutSpecs(plan);
+    case 'gateway-in': {
+      const specs = [
         { use: ['gateway-in.yaml'], local: INGRESS },
         { use: ['gateway-in.import'], local: INGRESS },
       ];
+      return isPerRegion('gateway-in', plan) ? withDualRegionSpecs(plan, specs) : specs;
+    }
     case 'armor-attach':
-      return armorAttachSpecs(plan);
+      return isPerRegion('armor-attach', plan) ? withDualRegionSpecs(plan, armorAttachSpecs(plan)) : armorAttachSpecs(plan);
     case 'auth-provider':
-      return authProviderSpecs(plan);
+      return isPerRegion('auth-provider', plan) ? withDualRegionSpecs(plan, authProviderSpecs(plan)) : authProviderSpecs(plan);
     case 'agent-roles':
       return agentRolesSpecs(plan);
     case 'telemetry':
@@ -2357,28 +3481,43 @@ function runtimeSpecs(id, plan) {
     case 'register':
       return registerSpecs(plan);
     case 'auth-binding':
-      return authBindingSpecs(plan);
+      return isPerRegion('auth-binding', plan) ? withDualRegionSpecs(plan, authBindingSpecs(plan)) : authBindingSpecs(plan);
     case 'access-policy':
       return accessPolicySpecs(plan);
-    case 'grant-data':
-      return [cmd('grant-data.identity'), { use: ['grant-data.grant'], local: { RESOURCE_ID: u('DATA_RESOURCE_ID') } }];
+    case 'grant-data': {
+      /** @type {Spec[]} */
+      const specs = plan.multiRegionActive
+        ? [
+            { note: 'grant-data.multiregion-principalset', local: dualRegionLocal(plan) },
+            { use: ['grant-data.principalset'], local: { RESOURCE_ID: u('DATA_RESOURCE_ID') } },
+          ]
+        : [cmd('grant-data.identity'), { use: ['grant-data.grant'], local: { RESOURCE_ID: u('DATA_RESOURCE_ID') } }];
+      if (plan.inputs.authzModel === 'user-obo') {
+        specs.push(note(plan.inputs.framework === 'adk' || has(plan, 'auth') ? 'grant-data.obo' : 'grant-data.obo-host'));
+      }
+      return specs;
+    }
     case 'governance-engine':
-      return [
+      return withDualRegionSpecs(plan, [
         cmd('governance.engine'),
         cmd('governance.describe'),
         cmd('governance.ext'),
         cmd('governance.ext-import'),
         cmd('governance.policy'),
         cmd('governance.policy-import'),
-      ];
-    case 'governance-policy':
-      return [cmd('governance.agents-list'), cmd('governance.endpoint'), cmd('governance.rule')];
+      ]);
+    case 'governance-policy': {
+      /** @type {Spec[]} */
+      const specs = [cmd('governance.agents-list'), cmd('governance.endpoint'), cmd('governance.rule')];
+      if (plan.inputs.authzModel === 'hitl-policy') specs.push(note('governance-policy.hitl'));
+      return withDualRegionSpecs(plan, specs);
+    }
     case 'publish-ge':
       return publishSpecs(plan);
     case 'verify':
       return verifySpecs(plan);
     case 'enforce':
-      return [cmd('enforce.check'), cmd('enforce.import')];
+      return withDualRegionSpecs(plan, [cmd('enforce.check'), cmd('enforce.import')]);
     default:
       return v2Specs(id, plan);
   }
@@ -2399,6 +3538,7 @@ function otherHostSpecs(id, plan) {
   const directArmor = pillarActive(plan, 'guardrails') && pillarOpt(plan, 'guardrails') === 'guard-direct-armor';
   if (id === 'apis') {
     const specs = [host === 'gke' && door ? cmd('apis.gke') : note(`host.${host}`)];
+    if (has(plan, 'registry') && !door) specs.push(cmd('apis.registry'));
     if (directArmor) specs.push(cmd('apis.armor'));
     return specs;
   }
@@ -2408,12 +3548,34 @@ function otherHostSpecs(id, plan) {
     if (has(plan, 'identity')) specs.push(note('deploy.gke-identity'));
     if (has(plan, 'registry')) specs.push(note('deploy.gke-registry'));
     specs.push(note(`host.${host}`));
+    if (nativeGeminiBehindArmor(plan)) specs.push(note('armor.direct-gemini-failclosed'));
+    if (plan.inputs.authzModel === 'hitl-policy') specs.push(note('deploy.hitl-gate'));
+    return withDualRegionSpecs(plan, specs);
+  }
+  if (id === 'grant-data') {
+    const specs = [note(`grant-data.${host === 'cloudrun' || host === 'gke' ? host : 'other'}`)];
+    if (plan.inputs.authzModel === 'user-obo') specs.push(note('grant-data.obo-host'));
     return specs;
   }
-  if (id === 'grant-data') return [note(`grant-data.${host === 'cloudrun' || host === 'gke' ? host : 'other'}`)];
   if (id === 'register') return registerSpecs(plan);
   if (id === 'publish-ge') return publishSpecs(plan);
-  return [note(`host.${host}`)];
+  /** @type {Spec[]} */
+  const specs = [note(`host.${host}`)];
+  if ((id === 'armor-template' || id === 'deploy') && nativeGeminiBehindArmor(plan)) {
+    specs.push(note('armor.direct-gemini-failclosed'));
+  }
+  if (id === 'armor-template' && plan.multiRegionActive && !isPerRegion('armor-template', plan) && plan.scopes?.['model-armor']?.kind === 'multi-region') {
+    specs.push(note('armor.multiregion-template'));
+  }
+  if ((id === 'telemetry' || id === 'otlp-telemetry') && isPerRegion(id, plan)) {
+    specs.push({ note: 'telemetry.regional-logs', local: dualRegionLocal(plan) });
+  }
+  if (id === 'deploy' && plan.inputs.authzModel === 'hitl-policy') specs.push(note('deploy.hitl-gate'));
+  if (id === 'governance-policy' && plan.inputs.authzModel === 'hitl-policy') specs.push(note('governance-policy.hitl'));
+  if (isPerRegion(id, plan)) {
+    return withDualRegionSpecs(plan, specs);
+  }
+  return specs;
 }
 
 /**
@@ -2425,14 +3587,19 @@ function otherHostSpecs(id, plan) {
 function buildCommand(spec, plan) {
   const { project: projectId, region: regionId, agent, host } = plan.inputs;
   /** @type {Names} */
-  const literal = { project: projectId, region: regionId, agent };
+  const literal = { project: projectId || 'your-project-id', region: regionId, agent: agent || 'your-agent-name' };
   if (spec.note) {
     const entry = NOTES[spec.note];
     if (!entry) throw new Error(`Unknown note: ${spec.note}`);
     const first = entry.sources.find((id) => SOURCES[id]?.kind === 'doc') ?? entry.sources[0];
     if (!first) throw new Error(`Note ${spec.note} lists no fact`);
-    const text = substitute(entry.text.replace('{host}', hostShort(host)), 'none', literal, spec.local);
-    return { tool: 'none', code: text, sources: [...entry.sources], url: urlOf(first) };
+    const text = substitute(entry.text.replaceAll('{host}', hostShort(host)), 'none', literal, spec.local);
+    /** @type {SourceId[]} */
+    const noteSources = [...entry.sources];
+    for (const id of spec.sources ?? []) {
+      if (!noteSources.includes(id)) noteSources.push(id);
+    }
+    return { tool: 'none', code: text, sources: noteSources, url: urlOf(first) };
   }
   const parts = (spec.use ?? []).map((id) => {
     const template = TEMPLATE_BY_ID.get(id);
@@ -2536,9 +3703,10 @@ export function buildSteps(plan) {
       const specs = runtime ? runtimeSpecs(entry.id, plan) : otherHostSpecs(entry.id, plan);
       const commands = specs.map((spec) => buildCommand(spec, plan));
       const terraform = runtime ? (TERRAFORM[entry.id] ?? []) : [];
+      const entrySources = typeof entry.sources === 'function' ? entry.sources(plan) : entry.sources;
       /** @type {SourceId[]} */
       const sources = [];
-      for (const id of [...entry.sources, ...commands.flatMap((command) => command.sources), ...terraform.map((item) => item.fact)]) {
+      for (const id of [...entrySources, ...commands.flatMap((command) => command.sources), ...terraform.map((item) => item.fact)]) {
         if (!sources.includes(id)) sources.push(id);
       }
       return {
@@ -2546,8 +3714,9 @@ export function buildSteps(plan) {
         parts: entry.parts.filter((part) => has(plan, part)),
         pillars: [...entry.pillars],
         title: entry.title(plan),
-        why: entry.why,
+        why: typeof entry.why === 'function' ? entry.why(plan) : entry.why,
         scope: entry.scope,
+        locationScope: stepLocationMode(entry.id, plan),
         after,
         done: isDone(entry.id, plan),
         fixedAtCreate: entry.fixedAtCreate,

@@ -73,7 +73,7 @@ export function createImportDialog(dialogEl, actions) {
   const findingsList = h('ul', { class: 'findings import-findings', 'aria-labelledby': 'import-findings-head' });
   const findingsNone = h('p', { class: 'empty', text: 'Nothing to flag in what was read.' });
   const unreadHead = h('h3', { class: 'section-label', id: 'import-unread-head', text: 'Lines not read' });
-  const unreadList = h('ul', { class: 'import-unread', 'aria-labelledby': 'import-unread-head' });
+  const unreadList = h('ul', { class: 'import-unread', tabindex: '0', 'aria-labelledby': 'import-unread-head' });
   const unreadNone = h('p', { class: 'empty', text: 'Every line was read.' });
   const result = h(
     'div',
@@ -114,7 +114,7 @@ export function createImportDialog(dialogEl, actions) {
             'div',
             { class: 'import-found-body' },
             h('span', { class: 'import-found-name' }, names.plain, h('span', { class: 'import-found-product', text: names.product })),
-            ...shownBy.map((line) => h('code', { class: 'import-line', text: line.trim() })),
+            ...shownBy.map((line) => h('code', { class: 'import-line', tabindex: '0', text: line.trim() })),
           ),
         );
       }),
@@ -122,7 +122,7 @@ export function createImportDialog(dialogEl, actions) {
     foundNone.hidden = lines.size > 0;
     findingsList.replaceChildren(...parsed.findings.map((finding) => checkItem(finding, actions, { compact: true, noFixes: true })));
     findingsNone.hidden = parsed.findings.length > 0;
-    unreadList.replaceChildren(...parsed.unread.map((line) => h('li', null, h('code', { class: 'import-line', text: line }))));
+    unreadList.replaceChildren(...parsed.unread.map((line) => h('li', null, h('code', { class: 'import-line', tabindex: '0', text: line }))));
     unreadNone.hidden = parsed.unread.length > 0;
     setHead(foundHead, 'What this sets up', lines.size);
     setHead(findingsHead, 'What to look at', parsed.findings.length);

@@ -3,10 +3,10 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Agent Control Plane Planner</title>
+    <title>Gemini Agent Blueprints</title>
     <meta
       name="description"
-      content="Prescriptive Google Cloud Reference Architecture Studio for AI agents: 10 architectural pillars, pan-and-zoom diagrams, Model Availability, Cloud KMS/EKM, Memory, Evaluations, and What-If analysis."
+      content="Agent Reference Architecture Generator for Google Cloud AI agents: 10 architectural pillars, pan-and-zoom diagrams, Model Availability, Cloud KMS/EKM, Memory, Evaluations, and What-If analysis."
     />
     <meta name="color-scheme" content="light dark" />
     <meta name="theme-color" content="#f4f6f9" media="(prefers-color-scheme: light)" />
@@ -17,7 +17,7 @@
       (function () {
         var theme = null;
         try {
-          theme = localStorage.getItem('acp-planner.theme');
+          theme = localStorage.getItem('gemini-blueprints.theme') || localStorage.getItem('acp-planner.theme');
         } catch (e) {}
         if (theme !== 'light' && theme !== 'dark') {
           theme = window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
@@ -33,22 +33,73 @@
     />
     <link rel="stylesheet" href="styles.css" />
     <link rel="stylesheet" href="panels.css" />
+    <script>
+      // Boot watchdog: show #failure if module loading fails or app.js fails to boot within 4s of DOMContentLoaded.
+      (function () {
+        var moduleFailed = false;
+        function revealFailure() {
+          if (window.__acpBooted) return;
+          var box = document.getElementById('failure');
+          var reset = document.getElementById('failure-reset');
+          if (box) box.hidden = false;
+          if (reset && !reset.dataset.watchdogBound) {
+            reset.dataset.watchdogBound = '1';
+            reset.addEventListener('click', function () {
+              try {
+                history.replaceState(null, '', location.pathname + location.search);
+              } catch (e) {
+                location.hash = '';
+              }
+              location.reload();
+            });
+          }
+        }
+        window.addEventListener(
+          'error',
+          function (event) {
+            var target = event && event.target;
+            if (target && target.tagName === 'SCRIPT' && !window.__acpBooted) {
+              moduleFailed = true;
+              if (document.readyState === 'loading') {
+                document.addEventListener('DOMContentLoaded', revealFailure, { once: true });
+              } else {
+                revealFailure();
+              }
+            }
+          },
+          true
+        );
+        document.addEventListener(
+          'DOMContentLoaded',
+          function () {
+            if (moduleFailed) {
+              revealFailure();
+              return;
+            }
+            setTimeout(function () {
+              if (!window.__acpBooted) revealFailure();
+            }, 4000);
+          },
+          { once: true }
+        );
+      })();
+    </script>
     <script type="module" src="js/app.js"></script>
   </head>
   <body>
     <a class="skip-link" href="#form-root">Skip to the requirements workbench</a>
 
     <header class="bar" id="bar">
-      <a class="brand" href="./" aria-label="Agent Control Plane Planner">
+      <a class="brand" href="./" aria-label="Gemini Agent Blueprints">
         <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true">
           <rect x="2" y="11" width="7" height="10" rx="2.5" opacity="0.5" />
           <rect x="11.5" y="5" width="9" height="22" rx="3" />
           <rect x="23" y="11" width="7" height="10" rx="2.5" opacity="0.72" />
         </svg>
-        <span class="brand-name">Agent Control Plane Planner</span>
+        <span class="brand-name">Gemini Agent Blueprints</span>
       </a>
       <p class="bar-subtitle">
-        Google Cloud AI Agent Architecture Studio
+        Agent Reference Architecture Generator
       </p>
     </header>
 
@@ -82,23 +133,27 @@
       <button type="button" data-pane-button="details">Inspector</button>
     </nav>
 
-    <footer class="foot" aria-label="Credits and notes">
+    <footer class="foot" aria-label="Credits and links">
       <span class="foot-credit">
         Built by <a href="https://www.jeromerajan.com" target="_blank" rel="noopener">Jerome Rajan</a>
       </span>
-      <span class="foot-note">Checked against Google Cloud documentation on <span data-checked-on>2026-12-08</span></span>
-      <span class="foot-note">Not affiliated with Google</span>
+      <span class="foot-credit">
+        <a href="https://www.linkedin.com/in/jeromerajan" target="_blank" rel="noopener">LinkedIn</a>
+      </span>
+      <span class="foot-credit">
+        <a href="https://github.com/datasherlock" target="_blank" rel="noopener">GitHub</a>
+      </span>
     </footer>
 
     <dialog id="about" class="dialog about-dialog" aria-labelledby="about-title">
-      <header class="dialog-head">
+      <div class="dialog-head">
         <h2 id="about-title">How it works</h2>
         <button type="button" class="icon-button" data-close aria-label="Close">
           <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
             <path d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z" />
           </svg>
         </button>
-      </header>
+      </div>
       <div class="about-body">
         <p>
           Set your workload requirements on the left. This workbench prescribes a Google Cloud reference architecture
@@ -145,7 +200,7 @@
 
         <h3>This tool's own rules</h3>
         <p>
-          <strong>Not in the documentation.</strong> These twenty-two statements are this tool's rules or documented silences,
+          <strong>Not in the documentation.</strong> These thirty-two statements are this tool's rules or documented silences,
           not Google Cloud SLAs. Each is marked the same way wherever it applies.
         </p>
         <ul class="conventions">
@@ -201,8 +256,8 @@
             controls. Add immutable log export, PII redaction, and periodic access reviews.
           </li>
           <li data-convention="c-finops-controls">
-            Native token budgets in Agent Gateway are listed as coming soon. Until available, this blueprint recommends
-            combining Apigee LLM token quotas, application turn limits, model quotas, and Cloud Billing budgets.
+            Native token management policies are in Preview for GKE and Cloud Run via Secure Web Proxy (Agent Runtime is not listed).
+            For generally available token quotas, combine Apigee LLM token quotas, application turn limits, model quotas, and Cloud Billing budgets.
           </li>
           <li data-convention="c-sdlc-gates">
             Google Cloud does not prescribe one CI/CD promotion pipeline. This blueprint recommends automated evaluation
@@ -242,14 +297,48 @@
             native Cloud Run IAM impersonation. When a Secure Production Identity Framework for Everyone (SPIFFE) agent calls a
             non-IAP server, use Service Account Impersonation and X-Serverless-Authorization.
           </li>
+          <li data-convention="c-ext-vector-egress">
+            External vector databases such as Pinecone, Weaviate, Qdrant, or MongoDB Atlas live outside Google Cloud. Route
+            calls through an egress gateway with stored credentials.
+          </li>
+          <li data-convention="c-eval-oss">
+            Google Cloud documentation does not cover open-source evaluation suites such as RAGAS, DeepEval, TruLens, or
+            Promptfoo. Teams run them in CI/CD pipelines and govern judge routing separately.
+          </li>
+          <li data-convention="c-eval-hybrid">
+            No single Google Cloud page prescribes pairing Vertex AI Agent Evaluation with RAGAS or DeepEval. This blueprint
+            pairs Vertex AI online monitors with open-source Retrieval-Augmented Generation (RAG) assertions.
+          </li>
+          <li data-convention="c-eval-oss-online-gap">
+            Open-source evaluation suites like RAGAS and DeepEval score test datasets offline rather than alerting on live Cloud
+            Trace telemetry. Pair them with Vertex AI online monitors for production alerts.
+          </li>
+          <li data-convention="c-authz-obo-acl">
+            Agent Search (Preview) supports per-user document Access Control Lists (ACLs), while RAG Engine and external vector stores do not enforce them automatically. Enforce user identity filters via Row-Level Security (RLS) or metadata filters.
+          </li>
+          <li data-convention="c-authz-hitl-code">
+            Google Cloud docs do not prescribe one universal Human-in-the-Loop (HITL) callback schema across frameworks. Pause execution for explicit human confirmation in tool or application code (such as ADK ToolConfirmation or LangGraph interrupts) before irreversible writes.
+          </li>
+          <li data-convention="c-eval-online-non-runtime">
+            Google Cloud online monitor UI targets Agent Runtime engines alongside OpenTelemetry gen_ai.* span rules. Exporting gen_ai.* traces via OpenTelemetry Protocol (OTLP) from Cloud Run, GKE, or external hosts is convention-based.
+          </li>
+          <li data-convention="c-facade-downstream-health">
+            Cloud Run service health tracks Cloud Run container readiness probes, not downstream Agent Runtime health automatically. Propagate downstream failures via readiness probes or HTTP 5xx responses so Application Load Balancer (ALB) outlier detection triggers failover.
+          </li>
+          <li data-convention="c-apigee-backend-only">
+            Google Cloud docs cover Apigee backend auth, VPC firewalls, Cloud Run IAM, and mutual TLS separately rather than one end-to-end lockdown rule. Restricting backends to accept only Apigee callers is a blueprint convention.
+          </li>
+          <li data-convention="c-apigee-obo-passthrough">
+            Apigee terminates the agent outbound connection and mints its proxy service account token on backend calls by default. Forwarding an end-user OAuth or OIDC assertion for downstream Row-Level Security (RLS) or Access Control Lists (ACLs) is a blueprint convention.
+          </li>
         </ul>
 
         <h3>Left out on purpose</h3>
         <ul class="left-out">
           <li><strong>Cost and latency.</strong> No rule here estimates billing or latency, so no figure is shown.</li>
           <li>
-            <strong>Token budgets.</strong> Google lists token management policies as coming soon, so Apigee token quotas are
-            ranked as an available alternative.
+            <strong>Token budgets.</strong> Native token management policies are in Preview for GKE and Cloud Run, so Apigee token quotas are
+            ranked as the generally available alternative.
           </li>
           <li>
             <strong>Sessions and Memory Bank.</strong> Surfaced in governance checks and the brief where 365-day TTL, IAM, or
@@ -288,6 +377,7 @@
 
         <h3>Terms, in plain words</h3>
         <div id="about-terms" class="about-terms term-chips"></div>
+        <p class="about-attribution">Google Cloud architecture icons and product names are trademarks of Google LLC and are excluded from this repository's MIT licence.</p>
       </div>
     </dialog>
 

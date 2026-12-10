@@ -146,17 +146,26 @@ test('What-If presets are valid patches that change the default plan', () => {
   }
 });
 
-test('coupledDefaults: Tier 1 sets GA-only, online-offline evals, and external-dr on Runtime; Tier 3 clears compliance', () => {
+test('coupledDefaults: Tier 1 and multi-region set external-dr across all hosts; Tier 3 clears compliance', () => {
   const base = defaults();
   // Tier 1 on Runtime sets allowPreview, evalMode, and memoryMode: external-dr.
   const t1Runtime = coupledDefaults(base, { ...base, criticality: 'tier1' }, new Set());
   assert.deepEqual(t1Runtime.patch, { allowPreview: false, evalMode: 'online-offline', memoryMode: 'external-dr' });
   assert.ok(t1Runtime.reason.length > 0);
 
-  // Tier 1 on Cloud Run sets allowPreview and evalMode, leaving sessions alone.
+  // R4R-2: Tier 1 on Cloud Run / GKE / outside GCP also couples memoryMode: external-dr (unless stateless or touched).
+  for (const host of /** @type {const} */ (['cloudrun', 'gke', 'other'])) {
+    const hBase = { ...base, host };
+    const t1Host = coupledDefaults(hBase, { ...hBase, criticality: 'tier1' }, new Set());
+    assert.deepEqual(t1Host.patch, { allowPreview: false, evalMode: 'online-offline', memoryMode: 'external-dr' });
+  }
+
+  // Direct multiRegion: 'multi' also couples memoryMode: external-dr across hosts (unless stateless or touched).
   const crBase = { ...base, host: /** @type {const} */ ('cloudrun') };
-  const t1Cr = coupledDefaults(crBase, { ...crBase, criticality: 'tier1' }, new Set());
-  assert.deepEqual(t1Cr.patch, { allowPreview: false, evalMode: 'online-offline' });
+  const mrDirect = coupledDefaults(crBase, { ...crBase, multiRegion: 'multi' }, new Set());
+  assert.deepEqual(mrDirect.patch, { memoryMode: 'external-dr' });
+  const statelessMr = coupledDefaults({ ...crBase, memoryMode: 'stateless' }, { ...crBase, memoryMode: 'stateless', multiRegion: 'multi' }, new Set());
+  assert.deepEqual(statelessMr.patch, {});
 
   // Respects userTouched keys.
   const t1Touched = coupledDefaults(

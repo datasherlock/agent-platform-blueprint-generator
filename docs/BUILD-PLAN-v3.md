@@ -11,7 +11,7 @@ Project directory: `~/projects/agent-control-plane-planner/`. Reference architec
 3. **Product statements come only from `docs/FACTS.md`.** Never invent an SLA, RPO/RTO claim, CLI command, flag, partner name, or feature stage. Customer BYO blueprints (`c-byo-hcv`), RPO/RTO targets (`c-blueprint-rpo-rto`), and deferral thresholds (`c-defer-*`) must be clearly marked as non-doc architectural guidance (`kind: 'none'`).
 4. **No build step, no runtime dependencies.** Plain ES modules, `// @ts-check`, strict JSDoc (`npm run typecheck`), `node --test` (`npm test`), `npm run verify-sources`, and `npm run check-copy`.
 5. **Copy rules (`tools/check-copy.mjs`)**: zero em-dashes or en-dashes in any user-facing UI string, plain English first, uppercase acronyms expanded via `EXPANSIONS` (never dumped blindly into `KNOWN`), never `"Gemini platform"`, never `"optional"` as a pillar verdict, never `"must"`/`"requires"` outside `required`-tier reasons.
-6. **Zero `<foreignObject>` in SVG**, `1 GCP service = 1 box`, crisp uncropped full-`viewBox` exports (`diagram-export.js` resets pan/zoom before export), and no git commit/push, no email/chat/CL activity, no GCP changes, and nothing written under `/google/src/cloud`.
+6. **Zero `<foreignObject>` in SVG**, `1 GCP service = 1 box`, crisp uncropped full-`viewBox` exports (`diagram-export.js` resets pan/zoom before export), and no git commit/push, no email/chat/CL activity, no GCP changes.
 
 ## 2. Order of work
 

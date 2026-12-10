@@ -263,6 +263,18 @@ export const WHAT_IF_PRESETS = [
     about: 'Rule out Preview features and promote generally available alternatives.',
     patch: { allowPreview: false },
   },
+  {
+    id: 'hybrid-rag-eval',
+    label: 'External Vector DB + Hybrid Evals',
+    about: 'Explore external Pinecone or Weaviate vectors with Vertex AI and RAGAS or DeepEval evaluations.',
+    patch: { ragMode: 'byo-vector-external', evalStack: 'hybrid-eval', evalMode: 'online-offline' },
+  },
+  {
+    id: 'apigee-tool-proxy',
+    label: 'Front Tools with Apigee Proxy',
+    about: 'Route tool and API calls through an in-path Apigee proxy so backends accept only the API gateway.',
+    patch: { toolAccess: 'apigee-proxy' },
+  },
 ];
 
 /**
@@ -303,9 +315,9 @@ export function coupledDefaults(prev, next, touched) {
         patch.evalMode = 'online-offline';
         enabled.push('online and offline evaluations');
       }
-      if (next.host === 'runtime' && !locked.has('memoryMode') && next.memoryMode !== 'external-dr') {
+      if (multiRegionActive && !locked.has('memoryMode') && next.memoryMode !== 'stateless' && next.memoryMode !== 'external-dr') {
         patch.memoryMode = 'external-dr';
-        enabled.push('external multi-region state');
+        enabled.push('external durable state');
       }
       if (enabled.length > 0) reasons.push(`Tier 1 defaults: ${enabled.join(', ')}`);
     } else if (next.criticality === 'tier3') {
@@ -358,6 +370,18 @@ export function coupledDefaults(prev, next, touched) {
     if (regulatedChanges.length > 0) reasons.push(`Regulated data defaults: enabled ${regulatedChanges.join(', ')}`);
   }
 
+  if (
+    !isMultiRegionActive(prev) &&
+    multiRegionActive &&
+    patch.memoryMode === undefined &&
+    !locked.has('memoryMode') &&
+    next.memoryMode !== 'stateless' &&
+    next.memoryMode !== 'external-dr'
+  ) {
+    patch.memoryMode = 'external-dr';
+    reasons.push('Multi-region defaults: enabled external durable state');
+  }
+
   const effectiveResidency = patch.dataResidency ?? next.dataResidency;
   if (!prev.dataResidency && effectiveResidency === true && next.modelMode === 'gemini-global' && !locked.has('modelMode')) {
     patch.modelMode = 'gemini-payg';
@@ -406,6 +430,18 @@ export function blankBadges(inputs) {
   if (inputs.dataResidency) {
     set('modelMode', 'gemini-global', { tag: 'Conflict: no residency', tone: 'warn' });
     set('ragMode', 'rag-engine', { tag: 'Conflict: no residency', tone: 'warn' });
+  }
+
+  if (inputs.dataResidency || inputs.vpcsc || inputs.hipaa) {
+    set('ragMode', 'byo-vector-external', {
+      tag: 'External boundary',
+      tone: 'warn',
+      note: 'Queries and embeddings leave Google Cloud VPC boundaries.',
+    });
+  }
+
+  if (inputs.ragMode !== 'none' && inputs.ragMode !== 'google-search') {
+    set('evalStack', 'hybrid-eval', { tag: 'Recommended for RAG', tone: 'accent' });
   }
 
   if (inputs.host === 'runtime' && isMultiRegionActive(inputs) && inputs.sensitivity === 'regulated') {

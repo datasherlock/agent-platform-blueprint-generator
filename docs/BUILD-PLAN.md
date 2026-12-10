@@ -11,7 +11,7 @@ Project directory: `~/projects/agent-control-plane-planner/`. Reference app to i
 3. **Product statements come only from `docs/FACTS.md`.** Every sentence about a Google Cloud service cites a fact id. If you need a fact that is not there, ask `@facts`; do not write it from memory. `js/facts.js` holds every fact during the build, so any id in FACTS.md can be cited without asking anyone.
 4. **No build step, no dependencies.** Plain ES modules, `// @ts-check`, JSDoc types, `node --test`. Copy patterns from the reference app (`js/dom.js`, `js/store.js`, `js/flash.js`, `tools/verify-sources.mjs`, the theme script in `index.html`) rather than inventing new ones.
 5. **Copy rules** (SPEC section 2): plain name first; sentences on the main screen at most 25 words; "must" and "requires" only for tier `required`; never "Gemini platform".
-6. No git commit or push, no email, chat or CL, no Google Cloud project touched, nothing written under `/google/src/cloud`.
+6. No git commit or push, no email, chat or CL, no Google Cloud project touched.
 
 ## 2. Order of work
 

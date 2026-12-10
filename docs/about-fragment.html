@@ -3,7 +3,7 @@
   <dialog id="about"> under its header with <div class="about-body">.
   Everything here is static text except #about-terms, which a script fills with glossary chips
   (one .term-link button per entry of TERMS in js/glossary.js; a click calls actions.openTerm(id)).
-  The twenty-two rules under "Not in the documentation" match CONVENTIONS in js/conventions.js word for word.
+  The thirty-two rules under "Not in the documentation" match CONVENTIONS in js/conventions.js word for word.
 -->
 <div class="about-body">
   <p>
@@ -51,7 +51,7 @@
 
   <h3>This tool's own rules</h3>
   <p>
-    <strong>Not in the documentation.</strong> These twenty-two statements are this tool's rules or documented silences,
+    <strong>Not in the documentation.</strong> These thirty-two statements are this tool's rules or documented silences,
     not Google Cloud SLAs. Each is marked the same way wherever it applies.
   </p>
   <ul class="conventions">
@@ -107,8 +107,8 @@
       controls. Add immutable log export, PII redaction, and periodic access reviews.
     </li>
     <li data-convention="c-finops-controls">
-      Native token budgets in Agent Gateway are listed as coming soon. Until available, this blueprint recommends
-      combining Apigee LLM token quotas, application turn limits, model quotas, and Cloud Billing budgets.
+      Native token management policies are in Preview for GKE and Cloud Run via Secure Web Proxy (Agent Runtime is not listed).
+      For generally available token quotas, combine Apigee LLM token quotas, application turn limits, model quotas, and Cloud Billing budgets.
     </li>
     <li data-convention="c-sdlc-gates">
       Google Cloud does not prescribe one CI/CD promotion pipeline. This blueprint recommends automated evaluation
@@ -149,14 +149,48 @@
       native Cloud Run IAM impersonation. When a Secure Production Identity Framework for Everyone (SPIFFE) agent calls a
       non-IAP server, use Service Account Impersonation and X-Serverless-Authorization.
     </li>
+    <li data-convention="c-ext-vector-egress">
+      External vector databases such as Pinecone, Weaviate, Qdrant, or MongoDB Atlas live outside Google Cloud. Route
+      calls through an egress gateway with stored credentials.
+    </li>
+    <li data-convention="c-eval-oss">
+      Google Cloud documentation does not cover open-source evaluation suites such as RAGAS, DeepEval, TruLens, or
+      Promptfoo. Teams run them in CI/CD pipelines and govern judge routing separately.
+    </li>
+    <li data-convention="c-eval-hybrid">
+      No single Google Cloud page prescribes pairing Vertex AI Agent Evaluation with RAGAS or DeepEval. This blueprint
+      pairs Vertex AI online monitors with open-source Retrieval-Augmented Generation (RAG) assertions.
+    </li>
+    <li data-convention="c-eval-oss-online-gap">
+      Open-source evaluation suites like RAGAS and DeepEval score test datasets offline rather than alerting on live Cloud
+      Trace telemetry. Pair them with Vertex AI online monitors for production alerts.
+    </li>
+    <li data-convention="c-authz-obo-acl">
+      Agent Search (Preview) supports per-user document Access Control Lists (ACLs), while RAG Engine and external vector stores do not enforce them automatically. Enforce user identity filters via Row-Level Security (RLS) or metadata filters.
+    </li>
+    <li data-convention="c-authz-hitl-code">
+      Google Cloud docs do not prescribe one universal Human-in-the-Loop (HITL) callback schema across frameworks. Pause execution for explicit human confirmation in tool or application code (such as ADK ToolConfirmation or LangGraph interrupts) before irreversible writes.
+    </li>
+    <li data-convention="c-eval-online-non-runtime">
+      Google Cloud online monitor UI targets Agent Runtime engines alongside OpenTelemetry gen_ai.* span rules. Exporting gen_ai.* traces via OpenTelemetry Protocol (OTLP) from Cloud Run, GKE, or external hosts is convention-based.
+    </li>
+    <li data-convention="c-facade-downstream-health">
+      Cloud Run service health tracks Cloud Run container readiness probes, not downstream Agent Runtime health automatically. Propagate downstream failures via readiness probes or HTTP 5xx responses so Application Load Balancer (ALB) outlier detection triggers failover.
+    </li>
+    <li data-convention="c-apigee-backend-only">
+      Google Cloud docs cover Apigee backend auth, VPC firewalls, Cloud Run IAM, and mutual TLS separately rather than one end-to-end lockdown rule. Restricting backends to accept only Apigee callers is a blueprint convention.
+    </li>
+    <li data-convention="c-apigee-obo-passthrough">
+      Apigee terminates the agent outbound connection and mints its proxy service account token on backend calls by default. Forwarding an end-user OAuth or OIDC assertion for downstream Row-Level Security (RLS) or Access Control Lists (ACLs) is a blueprint convention.
+    </li>
   </ul>
 
   <h3>Left out on purpose</h3>
   <ul class="left-out">
     <li><strong>Cost and latency.</strong> No rule here estimates billing or latency, so no figure is shown.</li>
     <li>
-      <strong>Token budgets.</strong> Google lists token management policies as coming soon, so Apigee token quotas are
-      ranked as an available alternative.
+      <strong>Token budgets.</strong> Native token management policies are in Preview for GKE and Cloud Run, so Apigee token quotas are
+      ranked as the generally available alternative.
     </li>
     <li><strong>Several agents in one plan.</strong> Each plan models one primary agent and its downstream calls.</li>
   </ul>
@@ -191,4 +225,5 @@
 
   <h3>Terms, in plain words</h3>
   <div id="about-terms" class="about-terms"></div>
+  <p class="about-attribution">Google Cloud architecture icons and product names are trademarks of Google LLC and are excluded from this repository's MIT licence.</p>
 </div>

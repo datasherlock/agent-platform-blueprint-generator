@@ -1,0 +1,16 @@
+Gemini Agent Blueprints (Agent Reference Architecture Generator)
+Copyright (c) 2024-2026 Jerome Rajan (www.jeromerajan.com)
+
+Code and documentation in this repository are licensed under the MIT License
+(see LICENSE).
+
+Third-Party Trademarks and Icons
+--------------------------------
+Official Google Cloud architecture icons (in js/icon-pack.js) and Google Cloud
+product and service names used in diagrams and documentation are trademarks of
+Google LLC. They are included unmodified under Google Cloud's published icon
+usage guidelines solely to label Google Cloud products in architecture diagrams,
+and are excluded from the MIT License grant.
+
+See docs/ICONS.md for icon sources, mapping details, and instructions for
+disabling or removing the icon pack (set ICON_PACK = null for generic glyphs).

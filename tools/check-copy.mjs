@@ -6,7 +6,9 @@
  *
  *   node tools/check-copy.mjs     prints each problem; exit code 1 when there is one
  */
-import { pathToFileURL } from 'node:url';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { CONVENTIONS } from '../js/conventions.js';
 import { DEFAULT_INPUTS, FIELDS, GROUPS, OVERRIDE_PILLARS, PART_IDS, PILLAR_IDS, REGIONS } from '../js/fields.js';
 import * as names from '../js/names.js';
@@ -20,8 +22,8 @@ export const MAX_SENTENCE_WORDS = 25;
 const KNOWN = new Set([
   'ADK', 'AG2', 'AI', 'API', 'APIs', 'GKE', 'HIPAA', 'REST', 'US', 'EU', 'ID', 'OK',
   'GCP', 'GA', 'SA', 'DDoS', 'WAF', 'AWS', 'OIDC', 'SAML', 'JSON', 'PII', 'DLP', 'URL', 'IAM', 'VPC', 'SQL',
-  'RPM', 'CA', 'CLI', 'SDK', 'CI', 'CD', 'SOC', 'ISO', 'UAP', 'PSC', 'HTTPS',
-  'UK', 'UI', 'GPU', 'HTTP', 'BYO',
+  'RPM', 'CA', 'CLI', 'SDK', 'CI', 'CD', 'SOC', 'ISO', 'UAP', 'PSC', 'HTTPS', 'GET',
+  'UK', 'UI', 'GPU', 'HTTP', 'BYO', 'RAGAS',
 ]);
 
 /** Acronyms that must appear beside their plain-English expansion in full cards/descriptions. @type {Record<string, RegExp>} */
@@ -40,6 +42,7 @@ const EXPANSIONS = {
   OTLP: /OpenTelemetry Protocol/i,
   OTEL: /OpenTelemetry/i,
   NEG: /Network Endpoint Group/i,
+  NEGs: /Network Endpoint Group/i,
   NAT: /Network Address Translation/i,
   NGFW: /Next Generation Firewall/i,
   CMEK: /Customer-Managed (?:Encryption )?Key/i,
@@ -60,6 +63,10 @@ const EXPANSIONS = {
   TTL: /Time-to-Live/i,
   LLM: /Large Language Model/i,
   HITL: /Human-in-the-Loop/i,
+  RBAC: /Role-Based Access Control/i,
+  OBO: /On-Behalf-Of/i,
+  RLS: /Row-Level Security/i,
+  P4SA: /service (?:agent|account)/i,
   SIEM: /Security Information and Event Management/i,
   SDP: /Sensitive Data Protection/i,
   IaC: /Infrastructure as Code/i,
@@ -76,7 +83,13 @@ const EXPANSIONS = {
   AXT: /Access Transparency/i,
   KNN: /k-nearest neighbor|exact nearest neighbor/i,
   ANN: /approximate nearest neighbor/i,
+  BAA: /Business Associate Agreement/i,
+  PHI: /Protected Health Information/i,
+  SSE: /Server-Sent Events/i,
 };
+
+const POLICY_JARGON =
+  /\b(?:GoogleIDToken|GoogleAccessToken|TargetEndpoint|payloadOperationGroup|AuthzExtension|AuthzPolicy|ParsePayload|REQUEST_AUTHZ|CONTENT_AUTHZ|SpikeArrest|Comprehensive\s+environment|ext_proc|SanitizeUserPrompt|SanitizeModelResponse|LLMTokenQuota|PromptTokenLimit|SemanticCache(?:Lookup|Populate)?|VerifyAPIKey|OAuthV2|AssignMessage|ExtractVariables|AGENT_TO_ANYWHERE)\b|serviceAccount=|mcp\.apigee\.internal|tools\/list/i;
 
 /** @param {string} text */
 export function sentences(text) {
@@ -100,7 +113,24 @@ export function wordCount(text) {
  * @property {boolean} [noMust]
  * @property {boolean} [anyLength]
  * @property {boolean} [definesTerms]
+ * @property {boolean} [jargonOnly]
  */
+
+/**
+ * Strips parenthesized clauses linearly while keeping text (including backtick tokens) outside parentheses.
+ * @param {string} str
+ * @returns {string}
+ */
+export function stripParens(str) {
+  let out = '';
+  let depth = 0;
+  for (const ch of str) {
+    if (ch === '(') depth++;
+    else if (ch === ')' && depth > 0) depth--;
+    else if (depth === 0) out += ch;
+  }
+  return out;
+}
 
 /** @param {number} seed */
 function seeded(seed) {
@@ -134,11 +164,12 @@ function sweepInputs(n) {
       region: pick(REGIONS),
       modelMode: pick(/** @type {const} */ (['gemini-payg', 'gemini-pt', 'gemini-global', 'model-garden-3p', 'external-llm'])),
       memoryMode: pick(/** @type {const} */ (['stateless', 'sessions', 'memory-bank', 'external-dr'])),
-      ragMode: pick(/** @type {const} */ (['none', 'vertex-ai-search', 'rag-engine', 'google-search', 'byo-vector'])),
+      ragMode: pick(/** @type {const} */ (['none', 'vertex-ai-search', 'rag-engine', 'google-search', 'byo-vector', 'byo-vector-external'])),
       evalMode: pick(/** @type {const} */ (['manual', 'offline', 'online-offline'])),
       mcpServers: small(),
       otherAgents: small(),
       apis: small(),
+      toolAccess: pick(/** @type {const} */ (['direct', 'apigee-proxy', 'apigee-checks'])),
       googleData: rnd() < 0.5,
       sandbox: rnd() < 0.35,
       privateDest: rnd() < 0.3,
@@ -150,11 +181,13 @@ function sweepInputs(n) {
       encryption: pick(/** @type {const} */ (['google-managed', 'cmek', 'ekm'])),
       hipaa: rnd() < 0.3,
       dataResidency: rnd() < 0.3,
+      authzModel: pick(/** @type {const} */ (['agent-rbac', 'user-obo', 'hitl-policy'])),
       enableGovernance: rnd() < 0.25,
       allowPreview: rnd() < 0.7,
       secretsStack: pick(/** @type {const} */ (['gcp-native', 'hashicorp-vault'])),
       idpStack: pick(/** @type {const} */ (['gcp-iam', 'byo-idp'])),
       siemStack: pick(/** @type {const} */ (['cloud-native', 'byo-siem'])),
+      evalStack: pick(/** @type {const} */ (['gcp-native', 'byo-oss-eval', 'hybrid-eval'])),
       ov_identity: ov(),
       ov_secrets: ov(),
       ov_gateway: ov(),
@@ -207,8 +240,8 @@ export async function collectCards() {
   }
   for (const table of [
     'FRAMEWORK_NAMES', 'CALLER_NAMES', 'SENSITIVITY_NAMES', 'ACTION_NAMES', 'MODEL_MODE_NAMES', 'MEMORY_MODE_NAMES', 'RAG_MODE_NAMES',
-    'EVAL_MODE_NAMES', 'ENCRYPTION_NAMES', 'SECRETS_STACK_NAMES', 'IDP_STACK_NAMES', 'SIEM_STACK_NAMES',
-    'CREDS_NAMES', 'CRITICALITY_NAMES', 'MULTI_REGION_NAMES', 'PILLAR_OVERRIDE_NAMES', 'STATUS_WORDS', 'BASIS_WORDS', 'STAGE_WORDS', 'MARK_WORDS',
+    'EVAL_MODE_NAMES', 'EVAL_STACK_NAMES', 'ENCRYPTION_NAMES', 'SECRETS_STACK_NAMES', 'IDP_STACK_NAMES', 'SIEM_STACK_NAMES',
+    'CREDS_NAMES', 'AUTHZ_MODEL_NAMES', 'TOOL_ACCESS_NAMES', 'CRITICALITY_NAMES', 'MULTI_REGION_NAMES', 'PILLAR_OVERRIDE_NAMES', 'STATUS_WORDS', 'BASIS_WORDS', 'STAGE_WORDS', 'MARK_WORDS',
   ]) {
     for (const [key, value] of Object.entries(/** @type {Record<string, string>} */ (/** @type {any} */ (names)[table]))) {
       add({ where: `${table}.${key}`, title: value, titleMax: 10, texts: [], definesTerms: true });
@@ -280,6 +313,34 @@ export async function collectCards() {
   for (const example of examples?.EXAMPLES ?? []) {
     add({ where: `EXAMPLES.${example.id}`, title: example.name, titleMax: 6, texts: [example.about], definesTerms: true });
   }
+  const exportMod = await optional('export.js');
+  if (exportMod?.buildExports) {
+    const briefConfigs = [
+      DEFAULT_INPUTS,
+      { ...DEFAULT_INPUTS, toolAccess: /** @type {const} */ ('apigee-proxy'), apis: 1, mcpServers: 2, authzModel: /** @type {const} */ ('user-obo'), creds: /** @type {const} */ ('user') },
+      { ...DEFAULT_INPUTS, toolAccess: /** @type {const} */ ('apigee-checks'), mcpServers: 2, apis: 1 },
+      { ...DEFAULT_INPUTS, host: /** @type {const} */ ('cloudrun'), sensitivity: /** @type {const} */ ('personal') },
+      { ...DEFAULT_INPUTS, region: 'me-west1', sensitivity: /** @type {const} */ ('personal'), toolAccess: /** @type {const} */ ('apigee-proxy'), apis: 1 },
+      ...sweepInputs(30),
+    ];
+    for (const cfg of briefConfigs) {
+      const ev = evaluate(cfg);
+      const rawBrief = exportMod.buildExports(ev, { skipDone: false, url: 'https://example.invalid/#check' }).find((e) => e.id === 'brief')?.code ?? '';
+      const prose = (rawBrief.split(/\n##+ References/)[0] ?? rawBrief)
+        .replace(/```[\s\S]*?```/g, ' ')
+        .replace(/\[[^\]]+\]\([^)]+\)/g, ' ');
+      for (const line of prose.split('\n')) {
+        const trimmed = line.trim();
+        if (trimmed) add({ where: 'brief prose', texts: [trimmed], jargonOnly: true });
+      }
+    }
+  }
+  const rootDir = join(dirname(fileURLToPath(import.meta.url)), '..');
+  const inspectorSrc = readFileSync(join(rootDir, 'js', 'inspector.js'), 'utf8');
+  for (const match of inspectorSrc.matchAll(/(['"`])((?:\\.|(?!\1)[\s\S])*?)\1/g)) {
+    const lit = match[2] ?? '';
+    if (/\s/.test(lit)) add({ where: 'inspector.js prose', texts: [lit], jargonOnly: true });
+  }
   return [...cards.values()];
 }
 
@@ -291,29 +352,39 @@ export function checkCard(card) {
   /** @type {string[]} */
   const problems = [];
   const all = [card.title ?? '', ...card.texts].join(' ');
-  if (card.title !== undefined && card.titleMax && wordCount(card.title) > card.titleMax) {
-    problems.push(`${card.where}: title has ${wordCount(card.title)} words (at most ${card.titleMax}): "${card.title}"`);
-  }
-  if (!card.anyLength) {
-    for (const text of card.texts) {
-      for (const sentence of sentences(text)) {
-        const n = wordCount(sentence);
-        if (n > MAX_SENTENCE_WORDS) problems.push(`${card.where}: sentence has ${n} words (at most ${MAX_SENTENCE_WORDS}): "${sentence}"`);
+  if (!card.jargonOnly) {
+    if (card.title !== undefined && card.titleMax && wordCount(card.title) > card.titleMax) {
+      problems.push(`${card.where}: title has ${wordCount(card.title)} words (at most ${card.titleMax}): "${card.title}"`);
+    }
+    if (!card.anyLength) {
+      for (const text of card.texts) {
+        for (const sentence of sentences(text)) {
+          const n = wordCount(sentence);
+          if (n > MAX_SENTENCE_WORDS) problems.push(`${card.where}: sentence has ${n} words (at most ${MAX_SENTENCE_WORDS}): "${sentence}"`);
+        }
+      }
+    }
+    if (/gemini platform/i.test(all)) problems.push(`${card.where}: says "Gemini platform": "${all}"`);
+    if (card.noMust && /\b(must|requires)\b/i.test(all)) problems.push(`${card.where}: "must" or "requires" without a required basis: "${all}"`);
+    if (card.where.endsWith('UNSTATED-AS-GA')) problems.push(`${card.where}: no launch stage is stated, yet the text says generally available: "${all}"`);
+    if (/\bundefined\b|\bNaN\b|\[object /.test(all)) problems.push(`${card.where}: a value leaked into the text: "${all}"`);
+    if (/[\u2013\u2014]/.test(all)) problems.push(`${card.where}: em-dash or en-dash in "${all}"`);
+    if (!card.definesTerms) {
+      for (const match of all.matchAll(/\b[A-Z][A-Z0-9]{1,5}s?\b/g)) {
+        const acronym = match[0];
+        if (KNOWN.has(acronym)) continue;
+        const expansion = EXPANSIONS[acronym] ?? EXPANSIONS[acronym.toUpperCase()];
+        if (!expansion) problems.push(`${card.where}: acronym ${acronym} is not in the list of known names: "${all}"`);
+        else if (!expansion.test(all)) problems.push(`${card.where}: acronym ${acronym} without its plain words in the same card: "${all}"`);
       }
     }
   }
-  if (/gemini platform/i.test(all)) problems.push(`${card.where}: says "Gemini platform": "${all}"`);
-  if (card.noMust && /\b(must|requires)\b/i.test(all)) problems.push(`${card.where}: "must" or "requires" without a required basis: "${all}"`);
-  if (card.where.endsWith('UNSTATED-AS-GA')) problems.push(`${card.where}: no launch stage is stated, yet the text says generally available: "${all}"`);
-  if (/\bundefined\b|\bNaN\b|\[object /.test(all)) problems.push(`${card.where}: a value leaked into the text: "${all}"`);
-  if (/[\u2013\u2014]/.test(all)) problems.push(`${card.where}: em-dash or en-dash in "${all}"`);
-  if (!card.definesTerms) {
-    for (const match of all.matchAll(/\b[A-Z][A-Z0-9]{1,5}s?\b/g)) {
-      const acronym = match[0];
-      if (KNOWN.has(acronym)) continue;
-      const expansion = EXPANSIONS[acronym] ?? EXPANSIONS[acronym.toUpperCase()];
-      if (!expansion) problems.push(`${card.where}: acronym ${acronym} is not in the list of known names: "${all}"`);
-      else if (!expansion.test(all)) problems.push(`${card.where}: acronym ${acronym} without its plain words in the same card: "${all}"`);
+  const plainTargets = [...(card.where.startsWith('TERMS.') ? [] : [card.title ?? '']), ...card.texts];
+  for (const segment of plainTargets) {
+    const outsideParens = stripParens(segment);
+    const jargonMatch = outsideParens.match(POLICY_JARGON);
+    if (jargonMatch) {
+      problems.push(`${card.where}: unparenthesized policy/XML jargon "${jargonMatch[0]}" must appear in plain English first (token in parentheses): "${segment}"`);
     }
   }
   return problems;

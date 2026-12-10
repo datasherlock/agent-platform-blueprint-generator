@@ -71,7 +71,7 @@ export const CONVENTIONS = {
   'c-finops-controls': {
     kind: 'none',
     id: 'c-finops-controls',
-    note: 'Native token budgets in Agent Gateway are listed as coming soon. Until available, this blueprint recommends combining Apigee LLM token quotas, application turn limits, model quotas, and Cloud Billing budgets.',
+    note: 'Native token management policies are in Preview for GKE and Cloud Run via Secure Web Proxy (Agent Runtime is not listed). For generally available token quotas, combine Apigee LLM token quotas, application turn limits, model quotas, and Cloud Billing budgets.',
   },
   'c-sdlc-gates': {
     kind: 'none',
@@ -117,5 +117,55 @@ export const CONVENTIONS = {
     kind: 'none',
     id: 'c-cloudrun-mcp-sa-impersonation',
     note: 'Google Cloud documents Identity-Aware Proxy (IAP) roles for Cloud Run Model Context Protocol (MCP) servers, not native Cloud Run IAM impersonation. When a Secure Production Identity Framework for Everyone (SPIFFE) agent calls a non-IAP server, use Service Account Impersonation and X-Serverless-Authorization.',
+  },
+  'c-ext-vector-egress': {
+    kind: 'none',
+    id: 'c-ext-vector-egress',
+    note: 'External vector databases such as Pinecone, Weaviate, Qdrant, or MongoDB Atlas live outside Google Cloud. Route calls through an egress gateway with stored credentials.',
+  },
+  'c-eval-oss': {
+    kind: 'none',
+    id: 'c-eval-oss',
+    note: 'Google Cloud documentation does not cover open-source evaluation suites such as RAGAS, DeepEval, TruLens, or Promptfoo. Teams run them in CI/CD pipelines and govern judge routing separately.',
+  },
+  'c-eval-hybrid': {
+    kind: 'none',
+    id: 'c-eval-hybrid',
+    note: 'No single Google Cloud page prescribes pairing Vertex AI Agent Evaluation with RAGAS or DeepEval. This blueprint pairs Vertex AI online monitors with open-source Retrieval-Augmented Generation (RAG) assertions.',
+  },
+  'c-eval-oss-online-gap': {
+    kind: 'none',
+    id: 'c-eval-oss-online-gap',
+    note: 'Open-source evaluation suites like RAGAS and DeepEval score test datasets offline rather than alerting on live Cloud Trace telemetry. Pair them with Vertex AI online monitors for production alerts.',
+  },
+  'c-authz-obo-acl': {
+    kind: 'none',
+    id: 'c-authz-obo-acl',
+    note: 'Agent Search (Preview) supports per-user document Access Control Lists (ACLs), while RAG Engine and external vector stores do not enforce them automatically. Enforce user identity filters via Row-Level Security (RLS) or metadata filters.',
+  },
+  'c-authz-hitl-code': {
+    kind: 'none',
+    id: 'c-authz-hitl-code',
+    note: 'Google Cloud docs do not prescribe one universal Human-in-the-Loop (HITL) callback schema across frameworks. Pause execution for explicit human confirmation in tool or application code (such as ADK ToolConfirmation or LangGraph interrupts) before irreversible writes.',
+  },
+  'c-eval-online-non-runtime': {
+    kind: 'none',
+    id: 'c-eval-online-non-runtime',
+    note: 'Google Cloud online monitor UI targets Agent Runtime engines alongside OpenTelemetry gen_ai.* span rules. Exporting gen_ai.* traces via OpenTelemetry Protocol (OTLP) from Cloud Run, GKE, or external hosts is convention-based.',
+  },
+  'c-facade-downstream-health': {
+    kind: 'none',
+    id: 'c-facade-downstream-health',
+    note: 'Cloud Run service health tracks Cloud Run container readiness probes, not downstream Agent Runtime health automatically. Propagate downstream failures via readiness probes or HTTP 5xx responses so Application Load Balancer (ALB) outlier detection triggers failover.',
+  },
+  'c-apigee-backend-only': {
+    kind: 'none',
+    id: 'c-apigee-backend-only',
+    note: 'Google Cloud docs cover Apigee backend auth, VPC firewalls, Cloud Run IAM, and mutual TLS separately rather than one end-to-end lockdown rule. Restricting backends to accept only Apigee callers is a blueprint convention.',
+  },
+  'c-apigee-obo-passthrough': {
+    kind: 'none',
+    id: 'c-apigee-obo-passthrough',
+    note: 'Apigee terminates the agent outbound connection and mints its proxy service account token on backend calls by default. Forwarding an end-user OAuth or OIDC assertion for downstream Row-Level Security (RLS) or Access Control Lists (ACLs) is a blueprint convention.',
   },
 };
